@@ -11,6 +11,7 @@ typedef struct funcDesc{
     void *args;
     void *stack;  
     int status; 
+    void *retval;   //set by thread_exit, read by thread_join
 }funcDesc;
 
 typedef struct thDesc{
@@ -18,6 +19,7 @@ typedef struct thDesc{
     pid_t pid;
     pid_t ppid;
     mythread_t kid;
+    pid_t alive;    //kernel thread id while the thread exists, 0 after it has ended. Written by the kernel.
 }thDesc;
 
 //linked list node data structure for storing threads created.

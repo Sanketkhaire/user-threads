@@ -13,18 +13,6 @@ void initlock(spinlock *lk)
   lk->tid = -1;
 }
 
-static inline uint
-xchg(volatile uint *addr, uint newval)
-{
-  uint result;
-
-  asm volatile("lock; xchgl %0, %1" :
-               "+m" (*addr), "=a" (result) :
-               "1" (newval) :
-               "cc");
-  return result;
-}
-
 void
 acquire(spinlock *lk)
 {
@@ -34,7 +22,8 @@ acquire(spinlock *lk)
     exit(1);
   }
 
-  while(xchg(&lk->locked, 1) != 0)
+  //ACQUIRE and RELEASE keep the compiler and CPU from moving protected code out of the lock
+  while(__atomic_exchange_n(&lk->locked, 1, __ATOMIC_ACQUIRE) != 0)
     ;
 
     lk->tid = gettid();
@@ -50,6 +39,6 @@ release(spinlock *lk)
   }
 
   lk->tid = -1;
-  asm volatile("movl $0, %0" : "+m" (lk->locked) : );
+  __atomic_store_n(&lk->locked, 0, __ATOMIC_RELEASE);
 
 }

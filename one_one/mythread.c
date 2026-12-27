@@ -10,12 +10,16 @@
 #include <sys/syscall.h>
 #include <syscall.h>
 #include <sys/wait.h>
+#include <errno.h>
+#include <limits.h>
+#include <linux/futex.h>
 #include "mythread.h"
 #include "lock.h"
 
 th_linked_list thread_chain;
 
-struct spinlock test;
+//protects thread_chain
+static struct spinlock test = {0, -1};
 
 enum threadState{RUNNABLE,TERMINATED,RUNNING,EMBRYO,WAITING};
 
@@ -44,122 +48,137 @@ int wrapper(void *arg){
 void add_thread_to_ll(node* newNode,thDesc *t, funcDesc *f){
     newNode->th = t;
     newNode->fD = f;
-    newNode->next = NULL;
-    newNode->th->tid = thread_chain.count;
-    (thread_chain.count)++;
     acquire(&test);
-    
+    t->tid = thread_chain.count++;
     newNode->next = thread_chain.start;
     thread_chain.start = newNode;
     release(&test);
     return;
 }
 
+static void remove_thread_from_ll(node *old){
+    acquire(&test);
+    node **link = &thread_chain.start;
+    while(*link && *link != old){
+        link = &(*link)->next;
+    }
+    if(*link) *link = old->next;
+    release(&test);
+}
+
+//finds a thread by the id that thread_create gave to the caller
+static node *find_thread(mythread_t id){
+    acquire(&test);
+    node *n = thread_chain.start;
+    while(n && n->th->kid != id){
+        n = n->next;
+    }
+    release(&test);
+    //kid is 0 while thread_create is still working on the node
+    return id ? n : NULL;
+}
+
+//finds the calling thread. Uses alive and not kid, because the kernel can give the id of an ended thread to a new one.
+static node *find_self(){
+    pid_t self = gettid();
+    acquire(&test);
+    node *n = thread_chain.start;
+    while(n && __atomic_load_n(&n->th->alive, __ATOMIC_ACQUIRE) != self){
+        n = n->next;
+    }
+    release(&test);
+    return n;
+}
+
+//Returns 0, or an error number such as ENOMEM or EAGAIN.
 int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
-    static int flag = 0;
-    if(!flag){
-        flag = 1;
-        initlock(&test);
+    size_t size = GUARDPSIZE + DEFAULT_STACKSIZE;
+    char *new_stack = mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK,-1,0);
+    if(new_stack == MAP_FAILED) return ENOMEM;
+
+    //the stack grows down, so an overflow runs into this page and faults
+    int guarded = mprotect(new_stack,GUARDPSIZE,PROT_NONE) == 0;
+    thDesc *t = (thDesc *)calloc(1,sizeof(thDesc));
+    funcDesc *f = (funcDesc *)calloc(1,sizeof(funcDesc));
+    node *newNode = (node *)calloc(1,sizeof(node));
+    if(!guarded || !t || !f || !newNode){
+        free(t);
+        free(f);
+        free(newNode);
+        munmap(new_stack,size);
+        return ENOMEM;
     }
-    void *new_stack = mmap(NULL,GUARDPSIZE + DEFAULT_STACKSIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK,-1,0);
-    
-    if(new_stack == MAP_FAILED){
-	    printf("|mmap failed!|\n");
-    }
-    thDesc *t = (thDesc *)malloc(sizeof(thDesc));
-    funcDesc *f = (funcDesc *)malloc(sizeof(funcDesc));
-    node *newNode = (node *)malloc(sizeof(node));
-    if(!t || !f || !newNode) exit(1);
     f->fPtr = func_ptr;
     f->args = arg;
     f->stack = new_stack;
     f->status = RUNNING;
-
     t->pid = getpid();
     t->ppid = getppid();
-    t->tid = thread_chain.count;
-    
-    t->kid = clone(wrapper, new_stack+GUARDPSIZE+DEFAULT_STACKSIZE,CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD |CLONE_SYSVSEM|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, (void*)newNode);
-    
-    add_thread_to_ll(newNode,t, f);
-    if(t->kid == -1){
-        printf("|Clone Failed!|\n");
-        //adding error flag here 
-        exit(1);
+
+    //The node must be complete and listed before clone, because the new thread uses it at once.
+    add_thread_to_ll(newNode,t,f);
+
+    //The kernel writes the thread's id to alive before the thread starts (PARENT_SETTID).
+    //When the thread has ended it sets alive to 0 and wakes thread_join (CHILD_CLEARTID).
+    int kid = clone(wrapper, new_stack+size,CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD |CLONE_SYSVSEM|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, (void*)newNode, &t->alive, NULL, &t->alive);
+    if(kid == -1){
+        int error = errno;
+        remove_thread_from_ll(newNode);
+        free(t);
+        free(f);
+        free(newNode);
+        munmap(new_stack,size);
+        return error;
     }
-    
-    *tt = t->kid;
-     
-    
+
+    acquire(&test);
+    t->kid = kid;
+    release(&test);
+    *tt = kid;
     return 0;
 }
 
+//Returns 0, ESRCH for an unknown thread, or EDEADLK if a thread joins itself.
 int thread_join(mythread_t *t, void **retval){  
-    node *temp = thread_chain.start;
-    acquire(&test);
-    while(temp){
-        if(temp->th->kid == *t){
-            break;
-        }
-        temp = temp->next;
-    }
-    release(&test);
-    if(temp){
-        while(temp->fD->status == 0)
-            ;
-        return 0;
-    }
-    else{
-        return -1;
-    }
+    node *target = find_thread(*t);
+    if(!target) return ESRCH;
 
+    pid_t *alive = &target->th->alive;
+    pid_t id = __atomic_load_n(alive, __ATOMIC_ACQUIRE);
+    if(id == gettid()) return EDEADLK;
+
+    //FUTEX_WAIT sleeps only if alive still equals id. It can also return early, so always check again.
+    while(id != 0){
+        syscall(SYS_futex,alive,FUTEX_WAIT,id,NULL,NULL,0);
+        id = __atomic_load_n(alive, __ATOMIC_ACQUIRE);
+    }
+    //the kernel wakes only one waiter, so pass it on in case several threads joined the same one
+    syscall(SYS_futex,alive,FUTEX_WAKE,INT_MAX,NULL,NULL,0);
+
+    if(retval) *retval = target->fD->retval;
+    return 0;
 }
 
+//Ends only the calling thread. main has no node, so nobody can join it.
 void thread_exit(void *retval){
-    mythread_t tid = (unsigned long)gettid();
-    node* temp = thread_chain.start;
-    
-    acquire(&test);
-    while(temp && temp->th->kid != tid){
-        temp = temp->next;
+    node *self = find_self();
+    if(self){
+        self->fD->retval = retval;
+        __atomic_store_n(&self->fD->status, TERMINATED, __ATOMIC_RELEASE);
     }
-    release(&test);
-    temp->fD->status = TERMINATED;
     syscall(SYS_exit,EXIT_SUCCESS);
-    return;
 }
 
+//Returns 0, ESRCH if the thread is unknown or has ended, or EINVAL for an invalid signal.
+//The default action of KILL, TERM, STOP and most other signals applies to the whole process.
 int thread_kill(mythread_t *t, int sig){
-    node *n = thread_chain.start;
-    pid_t pid=0;
+    node *target = find_thread(*t);
+    if(!target) return ESRCH;
 
-    acquire(&test);
-    while(n){
-        if(n->th->kid == *t){
-            pid = n->th->pid;
-            break;
-        }
-        n=n->next;
-    }
-    release(&test);
-    if(sig == SIGKILL || sig == SIGTERM){
-        int m= tgkill(pid,*t,sig);
-        if(m==-1)
-            printf("Not killed!");
-    }
-    else if(sig == SIGSTOP){
-        int m= tgkill(pid,*t,sig);
-        if(m==-1)
-            printf("Not Stopped!");
-
-    }
-    else if(sig == SIGCONT){
-        int m= tgkill(pid,*t,sig);
-        if(m==-1)
-            printf("Not Continued!");
-
-    }
-
+    //an ended thread's id may already belong to another thread
+    pid_t id = __atomic_load_n(&target->th->alive, __ATOMIC_ACQUIRE);
+    if(id == 0) return ESRCH;
+    return tgkill(target->th->pid,id,sig) == -1 ? errno : 0;
 }
 
 
