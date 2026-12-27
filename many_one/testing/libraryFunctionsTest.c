@@ -1,187 +1,165 @@
 #define _GNU_SOURCE
-#include <stdio.h>
 #include <signal.h>
-#include <unistd.h>
-#include <stdlib.h>
-#include <time.h>
-#include <sys/types.h>
+#include <sys/wait.h>
+#include "../../testing/test_util.h"
 #include "../mythread.h"
 #include "../lock.h"
 #include "colors.h"
 
-spinlock sl;
-unsigned long c1,c2,c;
-//function for thread_Create thread join 
-void function(){
-    int a;
-    return;
+#define MODEL "many_one"
+//this model stops only the thread that gets SIGTERM
+#define SIGTERM_ENDS_PROCESS 0
+
+#define THREADS 10
+#define LIMIT 1000000
+
+volatile int created[THREADS], joined[THREADS], exited[THREADS], after_exit[THREADS];
+
+void mark_created(void *arg){
+    created[(long)arg] = 1;
+}
+
+//still busy when thread_join is called, so join really has to wait
+void slow_thread(void *arg){
+    busy(0.05);
+    joined[(long)arg] = 1;
+}
+
+void thread_exit_function(void *arg){
+    exited[(long)arg] = 1;
+    thread_exit(NULL);
+    after_exit[(long)arg] = 1; //must never run
 }
 
 //functions for thread lock test
-void *f1(){
-    unsigned long limit = 1000000;
-    while (limit--){
+spinlock test_lock;
+unsigned long c1,c2,c;
+volatile int lock_done[2];
+
+void f1(void *arg){
+    for(int i = 0; i < LIMIT; i++){
         c1++;
-        thread_lock(&sl);
+        thread_lock(&test_lock);
         c++;
-        thread_unlock(&sl);
+        thread_unlock(&test_lock);
     }
+    lock_done[0] = 1;
 }
 
-void *f2(){
-    unsigned long limit = 1000000;
-    while (limit--){
+void f2(void *arg){
+    for(int i = 0; i < LIMIT; i++){
         c2++;
-        thread_lock(&sl);
+        thread_lock(&test_lock);
         c++;
-        thread_unlock(&sl);
-
+        thread_unlock(&test_lock);
     }
+    lock_done[1] = 1;
 }
 
-void test_sigkill(){
-    printf(WHITE"\n\tRunning thread with TID:%d"NONE,gettid());
-    printf(WHITE"\n\tRunnig while loop"NONE);
-    while(1){
-        printf("\n\tRunning Thread:");
-        sleep(2);
-    }
-
-}
-void thread_exit_function(){
-    while(1){
-        sleep(4);
-        thread_exit(NULL);
-    }
-    return;
+volatile unsigned long beats;
+void run_forever(void *arg){
+    while(1) beats++;
 }
 
 void thread_create_test(){
-    printf(BYELLOW"\n\ttesting many_one thread_create function:\n"NONE);
-    mythread_t threads[10];
-    int flag,create_eflag=0;
-    for(int i=0;i<10;i++){
-        flag = thread_create(&threads[i],NULL,function,NULL);
-        if(flag!=0){
-            create_eflag++;
-        }
-        else{
-            printf(WHITE"\tThread_created with tid:%ld\n"NONE,threads[i]);
-        }
+    printf(BYELLOW"\n\ttesting "MODEL" thread_create function:\n"NONE);
+    mythread_t threads[THREADS];
+    int errors = 0;
+    for(long i = 0; i < THREADS; i++){
+        if(thread_create(&threads[i], NULL, mark_created, (void *)i) != 0) errors++;
     }
-    if(create_eflag==0)
-        printf(SUCCESS"\tmany_one thread_create test passed!\n\n"NONE);
-    else
-        printf(ERROR"\t\tmany_one thread_create test failed!\n\n"NONE);
-    return;
+    check(errors == 0, "thread_create reports success");
+    check(wait_for_all(created, THREADS, 5), "every created thread runs");
 }
 
 void thread_join_test(){
-    printf(BYELLOW"\n\ttesting many_one thread_join function:\n"NONE);
-    mythread_t threads[10];
-    int flag,create_eflag=0,join_eflag=0;
-    for(int i=0;i<10;i++){
-        flag = thread_create(&threads[i],NULL,function,NULL);
-        if(flag!=0){
-            create_eflag++;
-        }
-        else{
-            printf(WHITE"\tThread_created with tid:%ld\n"NONE,threads[i]);
-        }
+    printf(BYELLOW"\n\ttesting "MODEL" thread_join function:\n"NONE);
+    mythread_t threads[THREADS];
+    int errors = 0, early = 0;
+    for(long i = 0; i < THREADS; i++){
+        if(thread_create(&threads[i], NULL, slow_thread, (void *)i) != 0) errors++;
     }
-
-    //First create 20 threads , join them one by one 
-    int *retval = (int *)malloc(sizeof(int));
-    for(int i=0;i<10;i++){
-        flag = thread_join(&threads[i],(void *)&retval);
-        if(flag != 0){
-            join_eflag++;
-        }
-        else{
-            printf(WHITE"\tThread_Joined with tid:%ld\n"NONE,threads[i]);
-        }
+    for(int i = 0; i < THREADS; i++){
+        if(thread_join(&threads[i], NULL) != 0) errors++;
+        if(!joined[i]) early++;
     }
-    if(create_eflag==0 && join_eflag==0)
-        printf(SUCCESS"\tmany_one thread_join test passed!\n\n"NONE);
-    else
-        printf(ERROR"\tmany_one thread_join test failed!\n\n"NONE);
-    return;
-}
-
-void thread_lock_test(){
-    printf(BYELLOW"\n\ttesting many_one thread_lock unlock functions:\n"NONE);
-    printf(BYELLOW"\tTesting simple critical section c=c1+c2 code:\n"NONE);
-    mythread_t t1,t2;
-    initlock(&sl);
-    thread_create(&t1,NULL, f1,NULL);
-    thread_create(&t2,NULL, f2,NULL);
-    sleep(4);
-    printf(WHITE"\tvalue of c1 = %ld, c2 = %ld\n"NONE,c1,c2);
-    printf(WHITE"\tvalue of c = %ld\n"NONE,c);
-    if(c==c1+c2)
-        printf(SUCCESS"\tmany_one thread lock test passed\n"NONE);
-    else
-        printf(WHITE"\tmany_one thread_lock test failed!\n\n"NONE);
-    return;
-}
-
-
-void thread_kill_test(){
-    mythread_t tid;
-    printf(BYELLOW"\n\ttesting many_one thread_kill function:\n"NONE);
-    printf(BYELLOW"\n\tTesting for (userdefined SignalHandler of SIGTERM) \n"NONE);    
-    printf(WHITE"\n\tTesting For SIGKILL:\n"NONE);
-    thread_create(&tid,NULL,test_sigkill,NULL);
-    printf(WHITE"\n\tSLEEPING for 10 secs and after that sending SIGTERM to given thread(runnign infinite loop):"NONE);
-    sleep(10);
-    thread_kill(&tid,SIGTERM);
-    printf(BBLUE"\none one thread_kill test passed!\n"NONE);
-    return;
+    printf(WHITE"\tthread_join returned too early for %d of %d threads\n"NONE, early, THREADS);
+    check(errors == 0, "thread_create and thread_join report success");
+    check(early == 0, "thread_join waits until the thread has finished");
+    wait_for_all(joined, THREADS, 5);
 }
 
 void thread_exit_test(){
-    printf(BYELLOW"\n\ttesting many_one thread_exit function:\n"NONE);
-    printf(WHITE"\t5 Threads Created with each running infinite loop and after 4 sec, thread exit is called!"NONE);
-    mythread_t threads[5];
-    int flag,create_eflag=0;
-    int exit_flag=0;
-    for(int i=0;i<5;i++){
-        flag = thread_create(&threads[i],NULL,thread_exit_function,NULL);
-        if(flag!=0){
-            create_eflag++;
-        }
+    printf(BYELLOW"\n\ttesting "MODEL" thread_exit function:\n"NONE);
+    mythread_t threads[THREADS];
+    int continued = 0;
+    for(long i = 0; i < THREADS; i++){
+        thread_create(&threads[i], NULL, thread_exit_function, (void *)i);
     }
-    if(create_eflag!=0){
-        printf(ERROR"\n\tmany_one thread_create test failed!\n"NONE);
-        return;
+    check(wait_for_all(exited, THREADS, 5), "every thread reaches thread_exit");
+    busy(0.1); //time in which a thread could wrongly continue
+    for(int i = 0; i < THREADS; i++){
+        continued += after_exit[i];
     }
-    for(int i=0; i<5; i++){
-       //retvalue logic lihine rahilay
+    printf(WHITE"\t%d of %d threads continued after thread_exit\n"NONE, continued, THREADS);
+    check(continued == 0, "nothing runs after thread_exit");
+}
+
+void thread_lock_test(){
+    printf(BYELLOW"\n\ttesting "MODEL" thread_lock unlock functions:\n"NONE);
+    mythread_t t1,t2;
+    initlock(&test_lock);
+    thread_create(&t1, NULL, f1, NULL);
+    thread_create(&t2, NULL, f2, NULL);
+    thread_join(&t1, NULL);
+    thread_join(&t2, NULL);
+    //also wait on the flags, so that a broken join does not look like a broken lock
+    check(wait_for_all(lock_done, 2, 25), "both threads finish");
+    printf(WHITE"\tvalue of c1 = %ld, c2 = %ld, c = %ld\n"NONE, c1, c2, c);
+    check(c1 == LIMIT && c2 == LIMIT && c == 2 * LIMIT, "no update is lost under the lock");
+}
+
+//runs in its own process, because SIGTERM may end it
+void kill_child(){
+    mythread_t t;
+    thread_create(&t, NULL, run_forever, NULL);
+    double end = now() + 2;
+    while(!beats && now() < end);
+    if(!beats) _exit(2);
+    thread_kill(&t, SIGTERM);
+    busy(0.1);
+    unsigned long seen = beats;
+    busy(0.1);
+    _exit(beats == seen ? 0 : 3);
+}
+
+//must run before any thread is created, so that the child process starts clean
+void thread_kill_test(){
+    printf(BYELLOW"\n\ttesting "MODEL" thread_kill function with SIGTERM:\n"NONE);
+    int status = 0;
+    pid_t ended = 0, child = fork();
+    if(child == 0) kill_child();
+    double end = now() + 5;
+    while(child > 0 && ended == 0 && now() < end){
+        ended = waitpid(child, &status, WNOHANG);
+        usleep(1000);
     }
-    if(exit_flag!=0)
-        printf(ERROR"\tTHREAD_EXIT_TEST_FAILED\n"NONE);
+    if(child > 0 && ended == 0){
+        kill(child, SIGKILL);
+        waitpid(child, &status, 0);
+    }
+    if(SIGTERM_ENDS_PROCESS)
+        check(ended > 0 && WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM, "SIGTERM ends the process");
     else
-        printf(SUCCESS"\n\tmany_one thread_exit test passed!\n"NONE);
-    return;
-}
-
-void start_testing(){
-    printf(BBLUE"<===================================Many-One Library Functions Testing:==============================>\n"NONE);
-    return;
-}
-
-void stop_testing(){
-    printf(BBLUE"<==================Many-One Stress Testing using Matrix Multiplication of higher dimensions:======================>\n"NONE);
-    return;
+        check(ended > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0, "SIGTERM stops only the target thread");
 }
 
 int main(){
-    start_testing();
+    printf(BBLUE"<=============== "MODEL" library functions ===============>\n"NONE);
+    thread_kill_test();
     thread_create_test();
     thread_join_test();
     thread_exit_test();
     thread_lock_test();
-    //thread_kill_test();
-    stop_testing();
-    return 0;
+    finish();
 }
