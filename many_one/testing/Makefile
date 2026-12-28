@@ -5,6 +5,4 @@ answer: matrixMultiTest.c ../mythread.c ../lock.c
 sync: sync_test.c ../mythread.c ../lock.c 
 	cc sync_test.c ../mythread.c ../lock.c -o sync
 clean:
-	rm try
-	rm answer
-	rm sync
+	rm -f try answer sync

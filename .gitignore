@@ -1,0 +1,13 @@
+# compiled programs
+*.o
+a.out
+/one_one/mythread
+/many_one/mythread
+/many_many/mythread
+try
+answer
+sync
+
+# editor and system files
+*.swp
+.DS_Store
