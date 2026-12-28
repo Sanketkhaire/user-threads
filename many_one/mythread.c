@@ -307,6 +307,39 @@ void thread_unlock(struct spinlock *t){
     release(t);
 }
 
+//If the timer switched threads halfway through the C library's malloc, the next thread could corrupt its data.
+//These versions replace it: they pause switching and call the original functions.
+extern void *__libc_malloc(size_t size);
+extern void *__libc_calloc(size_t count, size_t size);
+extern void *__libc_realloc(void *old, size_t size);
+extern void __libc_free(void *old);
+
+void *malloc(size_t size){
+    pause_switching();
+    void *result = __libc_malloc(size);
+    resume_switching();
+    return result;
+}
+
+void *calloc(size_t count, size_t size){
+    pause_switching();
+    void *result = __libc_calloc(count, size);
+    resume_switching();
+    return result;
+}
+
+void *realloc(void *old, size_t size){
+    pause_switching();
+    void *result = __libc_realloc(old, size);
+    resume_switching();
+    return result;
+}
+
+void free(void *old){
+    pause_switching();
+    __libc_free(old);
+    resume_switching();
+}
 
 /*
 int main(){
