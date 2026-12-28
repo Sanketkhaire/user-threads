@@ -9,16 +9,18 @@
 #include <sys/syscall.h>
 #include <errno.h>
 #include <time.h>
+#include <poll.h>
 #include <ucontext.h>
 #include "mythread.h"
 #include "lock.h"
 
-#define TIME_SLICE 200      //microseconds
+#define TIME_SLICE 200000   //nanoseconds
 #define IDLE_TIME 1000000   //nanoseconds
 
 enum threadState{RUNNABLE,TERMINATED,RUNNING,EMBRYO,WAITING};
 
 //[scheduler] -> [main] -> [t1] -> [t2] ...
+//Used only while switching is paused.
 th_linked_list thread_chain;
 
 //main already has a stack, so it only needs a node
@@ -28,8 +30,8 @@ static node main_node = {&main_th, &main_fD, NULL};
 
 node* running_thread = &main_node;
 
-//protects thread_chain
-static spinlock lock = {0, -1};
+static int timer;           //sends SIGALRM at the end of a time slice
+static sigset_t idle_mask;  //signals that are blocked while all threads are waiting
 
 void traverse(){
     //printf("jjj\n");
@@ -46,43 +48,58 @@ static double now(){
     return t.tv_sec + t.tv_nsec / 1e9;
 }
 
-//Sends the signals that thread_kill queued while this thread was not running.
-//A handler may switch threads or unblock the timer, so take one signal at a time and block again.
-static void deliver_signals(node *self){
-    thDesc *t = self->th;
-    while(t->sigIndex > 0){
-        int sig = t->signalArr[0];
+//Takes the first queued signal that mask does not block, or returns 0.
+static int take_signal(thDesc *t, const sigset_t *mask){
+    for(int i = 0; i < t->sigIndex; i++){
+        int sig = t->signalArr[i];
+        if(sigismember(mask, sig) == 1) continue;
         t->sigIndex--;
-        memmove(t->signalArr, t->signalArr + 1, t->sigIndex * sizeof(int));
-        tgkill(t->pid, t->kid, sig);
-        blockSignal();
+        memmove(t->signalArr + i, t->signalArr + i + 1, (t->sigIndex - i) * sizeof(int));
+        return sig;
+    }
+    return 0;
+}
+
+//Sends the signals that thread_kill queued while this thread was not running.
+//mask is the thread's own signal mask. Signals that it blocks stay in the queue.
+//A handler may switch threads or queue more signals, so take one signal at a time.
+static void deliver_signals(node *self, const sigset_t *mask){
+    int sig;
+    while((sig = take_signal(self->th, mask)) != 0){
+        tgkill(self->th->pid, self->th->kid, sig);
+        let_signals_in(mask); //the handler runs here
     }
 }
 
-//Gives up the CPU and returns when the scheduler picks this thread again.
-//SIGALRM must be blocked in every switch. Otherwise the timer could fire halfway through and save the wrong context.
-void switch_to_scheduler(){
+//Gives up the CPU and returns when the scheduler picks this thread again. mask is the thread's own signal mask.
+//Switching must be paused. Otherwise the timer or a handler could switch halfway through and save the wrong context.
+void switch_to_scheduler(const sigset_t *mask){
     node *self = running_thread;
     if(!thread_chain.start) return;
     //WAITING and TERMINATED must stay as they are
     if(self->fD->status == RUNNING) self->fD->status = RUNNABLE;
     swapcontext(&self->th->myContext, &thread_chain.start->th->myContext);
-    deliver_signals(self);
+    deliver_signals(self, mask);
 }
 
-//The kernel blocks SIGALRM while this runs, and restores the thread's registers and signal mask when it returns.
-static void sig_handler(int sig){
+//The kernel blocks all signals while this runs (sa_mask), and restores the thread's registers and signal mask
+//when it returns. lockDepth keeps the timer blocked if a queued signal's handler uses a lock.
+static void sig_handler(int sig, siginfo_t *info, void *context){
     int saved = errno;
+    node *self = running_thread;
     (void)sig;
-    switch_to_scheduler();
+    (void)info;
+    self->th->lockDepth++;
+    switch_to_scheduler(&((ucontext_t *)context)->uc_sigmask);
+    self->th->lockDepth--;
     errno = saved;
 }
 
-//first function of every thread. The thread starts with SIGALRM blocked.
+//first function of every thread. The thread starts paused.
 static void wrapper(){
     node *self = running_thread;
-    deliver_signals(self);
-    unblockSignal();
+    deliver_signals(self, &self->th->startMask);
+    resume_switching(&self->th->startMask);
     self->fD->fPtr(self->fD->args);
     thread_exit(NULL);
 }
@@ -90,11 +107,28 @@ static void wrapper(){
 static int is_ready(node *n, double time){
     if(n->fD->status == RUNNABLE) return 1;
     if(n->fD->status != WAITING) return 0;
-    if(n->th->waitFor) return n->th->waitFor->fD->status == TERMINATED;
-    return time >= n->th->wakeTime;
+    if(n->th->wakeTime) return time >= n->th->wakeTime;
+    return n->th->waitFor->fD->status == TERMINATED;
 }
 
-//Round robin over main and all threads. Runs on its own stack, always with SIGALRM blocked.
+//Returns 0 or an error number.
+//The kernel deletes this timer when the program calls exec. ualarm would continue and kill the new program.
+static int create_timer(){
+    struct sigevent event = {0};
+    event.sigev_notify = SIGEV_THREAD_ID;
+    event.sigev_signo = SIGALRM;
+    event._sigev_un._tid = gettid();
+    return syscall(SYS_timer_create, CLOCK_MONOTONIC, &event, &timer) == -1 ? errno : 0;
+}
+
+static void start_time_slice(){
+    struct itimerspec slice = {{0, 0}, {0, TIME_SLICE}};
+    //a child process made by fork does not have the timer yet
+    if(syscall(SYS_timer_settime, timer, 0, &slice, NULL) == -1 && create_timer() == 0)
+        syscall(SYS_timer_settime, timer, 0, &slice, NULL);
+}
+
+//Round robin over main and all threads. Runs on its own stack and is always paused.
 static void scheduler(){
     node *self = thread_chain.start;
     node *last = &main_node;
@@ -112,14 +146,14 @@ static void scheduler(){
             last = next;
             next->fD->status = RUNNING;
             running_thread = next;
-            ualarm(TIME_SLICE, 0);
+            start_time_slice();
             swapcontext(&self->th->myContext, &next->th->myContext);
             running_thread = self;
         }
         else if(alive){
-            //all threads are waiting
+            //all threads are waiting. Signals such as Ctrl-C are let in only during this call.
             struct timespec idle = {0, IDLE_TIME};
-            syscall(SYS_nanosleep, &idle, NULL);
+            ppoll(NULL, 0, &idle, &idle_mask);
         }
         else exit(0); //main has called thread_exit and every thread has ended
     }
@@ -135,8 +169,8 @@ static int prepare_context(ucontext_t *context, char *stack, void (*entry)()){
 }
 
 //Creates a node with its own stack that will start in entry. Returns NULL on failure.
-//The caller holds the lock, so SIGALRM is blocked in the saved context too.
-static node *new_node(void (*entry)()){
+//The caller has paused switching, so all signals are blocked in the saved context too.
+static node *new_node(void (*entry)(), const sigset_t *mask){
     size_t size = GUARDPSIZE + DEFAULT_STACKSIZE;
     char *new_stack = mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK,-1,0);
     if(new_stack == MAP_FAILED) return NULL;
@@ -155,12 +189,15 @@ static node *new_node(void (*entry)()){
     }
     f->stack = new_stack;
     f->status = RUNNABLE;
+    t->lockDepth = 1; //it starts paused
+    t->startMask = *mask;
+    sigdelset(&t->startMask, SIGALRM);
     newNode->th = t;
     newNode->fD = f;
     return newNode;
 }
 
-//the caller holds the lock
+//the caller has paused switching
 static void add_thread_to_ll(node *newNode){
     newNode->th->pid = getpid();
     newNode->th->ppid = getppid();
@@ -171,6 +208,13 @@ static void add_thread_to_ll(node *newNode){
     thread_chain.end = newNode;
 }
 
+static void free_node(node *old){
+    munmap(old->fD->stack,GUARDPSIZE + DEFAULT_STACKSIZE);
+    free(old->th);
+    free(old->fD);
+    free(old);
+}
+
 //The caller has paused switching. The scheduler and main are never removed, so there is always a previous node.
 //The scheduler only remembers the thread it ran last. That is the caller, so it cannot be the removed one.
 static void remove_and_free(node *old){
@@ -178,10 +222,7 @@ static void remove_and_free(node *old){
     while(previous->next != old) previous = previous->next;
     previous->next = old->next;
     if(thread_chain.end == old) thread_chain.end = previous;
-    munmap(old->fD->stack,GUARDPSIZE + DEFAULT_STACKSIZE);
-    free(old->th);
-    free(old->fD);
-    free(old);
+    free_node(old);
 }
 
 //The caller has paused switching. If the thread was waiting in thread_join, its target can be joined again.
@@ -190,20 +231,28 @@ static void mark_ended(node *n){
     n->fD->status = TERMINATED;
 }
 
-//Runs in the first thread_create: adds the scheduler and main, and starts the timer. The caller holds the lock.
-static int init(){
+//Runs in the first thread_create: adds the scheduler and main, and starts the timer.
+//The caller has paused switching. mask is its own signal mask. Returns 0 or an error number.
+static int init(const sigset_t *mask){
     if(thread_chain.start) return 0;
-    node *sched = new_node(scheduler);
+    node *sched = new_node(scheduler, mask);
     if(!sched) return ENOMEM;
-    sched->th->lockDepth = 1; //never let release unblock SIGALRM in the scheduler
+    int error = create_timer();
+    if(error){
+        free_node(sched);
+        return error;
+    }
+    idle_mask = *mask;
+    sigaddset(&idle_mask, SIGALRM);
     add_thread_to_ll(sched);
     add_thread_to_ll(&main_node);
 
     struct sigaction action = {0};
-    action.sa_handler = sig_handler;
-    action.sa_flags = SA_RESTART;
+    action.sa_sigaction = sig_handler;
+    action.sa_flags = SA_RESTART | SA_SIGINFO;
+    sigfillset(&action.sa_mask);
     sigaction(SIGALRM, &action, NULL);
-    ualarm(TIME_SLICE, 0);
+    start_time_slice();
     return 0;
 }
 
@@ -217,20 +266,24 @@ static node *find_thread(mythread_t id){
     return n;
 }
 
-//Returns 0, or ENOMEM.
+//Returns 0, or an error number such as ENOMEM or EAGAIN.
 int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
     (void)attr;
-    //the lock also keeps the timer from switching threads inside malloc
-    acquire(&lock);
-    node *newNode = init() == 0 ? new_node(wrapper) : NULL;
-    if(newNode){
-        newNode->fD->fPtr = func_ptr;
-        newNode->fD->args = arg;
-        add_thread_to_ll(newNode);
-        *tt = newNode->th->tid;
+    sigset_t mask;
+    pause_switching(&mask);
+    int error = init(&mask);
+    if(!error){
+        node *newNode = new_node(wrapper, &mask);
+        if(newNode){
+            newNode->fD->fPtr = func_ptr;
+            newNode->fD->args = arg;
+            add_thread_to_ll(newNode);
+            *tt = newNode->th->tid;
+        }
+        else error = ENOMEM;
     }
-    release(&lock);
-    return newNode ? 0 : ENOMEM;
+    resume_switching(&mask);
+    return error;
 }
 
 //Waits for the thread, passes back its return value and frees its memory, so each thread can be joined once.
@@ -238,7 +291,8 @@ int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
 //or EDEADLK if a thread joins itself.
 int thread_join(mythread_t *t, void **retval){  
     int error = 0;
-    pause_switching();
+    sigset_t mask;
+    pause_switching(&mask);
     node *self = running_thread;
     node *target = find_thread(*t);
     if(!target) error = ESRCH;
@@ -249,23 +303,24 @@ int thread_join(mythread_t *t, void **retval){
         while(target->fD->status != TERMINATED){
             self->th->waitFor = target;
             self->fD->status = WAITING;
-            switch_to_scheduler();
+            switch_to_scheduler(&mask);
         }
         self->th->waitFor = NULL;
         if(retval) *retval = target->fD->retval;
         remove_and_free(target);
     }
-    resume_switching();
+    resume_switching(&mask);
     return error;
 }
 
 //Ends the calling thread and never returns. If main calls it, the other threads keep running.
 void thread_exit(void *retval){
     if(!thread_chain.start) exit(0);
-    pause_switching();
+    sigset_t mask;
+    pause_switching(&mask);
     running_thread->fD->retval = retval;
     mark_ended(running_thread);
-    switch_to_scheduler();
+    switch_to_scheduler(&mask);
 }
 
 //Returns 0, ESRCH if the thread is unknown or has ended, EINVAL for an invalid signal,
@@ -275,7 +330,8 @@ void thread_exit(void *retval){
 int thread_kill(mythread_t *t, int sig){
     if(sig < 0 || sig > SIGRTMAX) return EINVAL;
     int error = 0;
-    pause_switching();
+    sigset_t mask;
+    pause_switching(&mask);
     node *target = find_thread(*t);
     thDesc *th = target ? target->th : NULL;
     if(!target || target->fD->status == TERMINATED) error = ESRCH;
@@ -284,32 +340,34 @@ int thread_kill(mythread_t *t, int sig){
         mark_ended(target);
     }
     else if(sig == 0 || sig == SIGKILL || sig == SIGSTOP || sig == SIGCONT || sig == SIGINT || target == running_thread){
-        if(tgkill(th->pid, th->kid, sig) == -1) error = errno;
+        if(tgkill(th->pid, th->kid, sig) == -1) error = errno; //a handler runs in resume_switching
     }
     else if(th->sigIndex == MAX_SIGNALS) error = EAGAIN;
     else th->signalArr[th->sigIndex++] = sig;
-    resume_switching();
+    resume_switching(&mask);
     return error;
 }
 
 //The timer would interrupt the normal sleep functions, and they would stop all threads.
 //These versions replace them: only the calling thread waits, always for the full time.
 int nanosleep(const struct timespec *req, struct timespec *rem){
-    if(!thread_chain.start) return syscall(SYS_nanosleep, req, rem);
+    //the scheduler gets here if a signal handler sleeps while all threads are waiting
+    if(!thread_chain.start || running_thread == thread_chain.start) return syscall(SYS_nanosleep, req, rem);
     if(req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec > 999999999){
         errno = EINVAL;
         return -1;
     }
     double end = now() + req->tv_sec + req->tv_nsec / 1e9;
-    pause_switching();
+    sigset_t mask;
+    pause_switching(&mask);
     node *self = running_thread;
     do{
-        self->th->waitFor = NULL;
         self->th->wakeTime = end;
         self->fD->status = WAITING;
-        switch_to_scheduler();
+        switch_to_scheduler(&mask);
     }while(now() < end);
-    resume_switching();
+    self->th->wakeTime = 0;
+    resume_switching(&mask);
     return 0;
 }
 
@@ -340,30 +398,34 @@ extern void *__libc_realloc(void *old, size_t size);
 extern void __libc_free(void *old);
 
 void *malloc(size_t size){
-    pause_switching();
+    sigset_t mask;
+    pause_switching(&mask);
     void *result = __libc_malloc(size);
-    resume_switching();
+    resume_switching(&mask);
     return result;
 }
 
 void *calloc(size_t count, size_t size){
-    pause_switching();
+    sigset_t mask;
+    pause_switching(&mask);
     void *result = __libc_calloc(count, size);
-    resume_switching();
+    resume_switching(&mask);
     return result;
 }
 
 void *realloc(void *old, size_t size){
-    pause_switching();
+    sigset_t mask;
+    pause_switching(&mask);
     void *result = __libc_realloc(old, size);
-    resume_switching();
+    resume_switching(&mask);
     return result;
 }
 
 void free(void *old){
-    pause_switching();
+    sigset_t mask;
+    pause_switching(&mask);
     __libc_free(old);
-    resume_switching();
+    resume_switching(&mask);
 }
 
 /*

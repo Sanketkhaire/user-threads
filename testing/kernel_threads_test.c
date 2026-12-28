@@ -1,6 +1,7 @@
 //User threads must really share several kernel threads. For many_many only.
 //A thread that holds a lock is not switched out, so it keeps its kernel thread to itself.
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <signal.h>
 #include "test_util.h"
@@ -10,6 +11,14 @@
 spinlock own[3];
 volatile int arrived[3], together[3], holding[3], let_go, stop, moved[5], handled;
 volatile unsigned long beats;
+
+int count_kernel_threads(){
+    int count = 0;
+    DIR *dir = opendir("/proc/self/task");
+    while(dir && readdir(dir)) count++;
+    if(dir) closedir(dir);
+    return count;
+}
 
 //can only finish if n threads run at the same moment
 void meet(long id, int n){
@@ -54,13 +63,19 @@ int main(){
     for(int i = 0; i < 3; i++) initlock(&own[i]);
     check(mythread_setkthreads(0) == EINVAL && mythread_setkthreads(3) == 0, "the number of kernel threads can be set");
 
-    for(long i = 0; i < 3; i++) thread_create(&t[i], NULL, meet_three, (void *)i);
+    int before = count_kernel_threads(), wrong = 0;
+    for(long i = 0; i < 3; i++){
+        thread_create(&t[i], NULL, meet_three, (void *)i);
+        wrong += count_kernel_threads() != before + i + 1;
+    }
+    check(wrong == 0, "each of the first three thread_create() calls starts a kernel thread");
     check(mythread_setkthreads(2) == EBUSY, "but not after the first thread_create()");
     for(int i = 0; i < 3; i++) thread_join(&t[i], NULL);
     check(together[0] && together[1] && together[2], "three threads run at the same moment");
 
     //two threads share one kernel thread until the other two become free
     for(long i = 0; i < 2; i++) thread_create(&t[i], NULL, hold, (void *)i);
+    check(count_kernel_threads() == before + 3, "later calls do not");
     check(wait_for_all(holding, 2, 3), "two kernel threads are kept busy");
     arrived[0] = arrived[1] = 0;
     for(long i = 0; i < 2; i++) thread_create(&t[2 + i], NULL, wait_then_meet, (void *)i);

@@ -1,9 +1,13 @@
+#ifndef ONEONE_MYTHREAD_H
+#define ONEONE_MYTHREAD_H
+
+#include <sys/types.h>
 #define GUARDPSIZE (getpagesize())
 #define DEFAULT_STACKSIZE (4*getpagesize())
-#include <setjmp.h>
 
 typedef unsigned long mythread_t;
 
+struct spinlock;
 #include "lock.h"
 
 typedef struct funcDesc{
@@ -43,3 +47,5 @@ void thread_exit(void *retval);
 int thread_kill(mythread_t *T, int sig);
 void thread_lock(struct spinlock* sl);
 int thread_unlock(struct spinlock* sl);
+
+#endif

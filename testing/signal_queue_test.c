@@ -13,9 +13,12 @@ void spin(void *arg){
 
 int main(){
     mythread_t t;
+    sigset_t timer;
+    sigemptyset(&timer);
+    sigaddset(&timer, SIGALRM);
     signal(SIGUSR2, SIG_IGN);
     check(thread_create(&t, NULL, spin, NULL) == 0, "thread created");
-    ualarm(0, 0); //stop switching, so that the signals stay queued
+    sigprocmask(SIG_BLOCK, &timer, NULL); //stop switching, so that the signals stay queued
 
     node *n = thread_chain.start;
     while(n && n->th->tid != t) n = n->next;

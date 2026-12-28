@@ -2,6 +2,8 @@
 #ifndef MYTHREAD_H
 #define MYTHREAD_H
 
+#include <sys/types.h>
+#include <signal.h>
 #include <ucontext.h>
 #define GUARDPSIZE (getpagesize())
 #define DEFAULT_STACKSIZE (4*getpagesize())
@@ -11,6 +13,7 @@
 
 typedef unsigned long mythread_t;
 
+struct spinlock;
 #include "lock.h"
 
 typedef struct funcDesc{
@@ -29,10 +32,11 @@ typedef struct thDesc{
     int signalArr[MAX_SIGNALS];
     int sigIndex;
     ucontext_t myContext;
-    int lockDepth;          //the timer stays blocked while this is above 0
-    struct node *waitFor;   //WAITING: the thread to join, or NULL when sleeping
+    sigset_t startMask;     //signals that are blocked when the thread starts, as in the thread that created it
+    int lockDepth;          //held locks and unfinished pauses. The timer stays blocked while this is above 0
+    struct node *waitFor;   //the thread to join, or NULL
     int joined;             //a thread_join is waiting for this thread
-    double wakeTime;        //WAITING: when sleep ends
+    double wakeTime;        //when sleep ends, 0 if the thread is not sleeping
 }thDesc;
 
 //linked list node data structure for storing threads created.
@@ -51,7 +55,7 @@ typedef struct linked_list{
 }th_linked_list;
 
 
-void switch_to_scheduler();
+void switch_to_scheduler(const sigset_t *mask);
 int thread_create(mythread_t *t,void *attr, void *func_ptr, void *args);
 int thread_join(mythread_t *t, void **retval);
 void thread_exit(void *retval);

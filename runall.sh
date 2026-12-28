@@ -3,6 +3,7 @@
 # Usage: bash runall.sh [one_one] [many_one] [many_many]     (no arguments: all three)
 # Optional settings: CFLAGS, CC (compiler) and RUN (command that starts each test, such as an emulator).
 # On a Mac, use a Linux ARM container. Docker's x86-64 emulation with Rosetta cannot run many_many.
+# QEMU starts signal handlers with a misaligned x86-64 stack. With QEMU and -O2, add -mstackrealign to CFLAGS.
 
 cd "$(dirname "$0")" || exit 2
 case "$(uname -sm)" in
@@ -60,12 +61,16 @@ for model in "${models[@]}"; do
     done
     run_test "$model" 40 "$model/testing/sync_test.c"
 
-    for test in sleep_test nested_lock_test create_race_test guard_page_test return_value_test exit_status_test lock_owner_test; do
+    for test in sleep_test nested_lock_test create_race_test guard_page_test return_value_test exit_status_test lock_owner_test \
+        header_test main_exit_test exec_test create_error_test; do
         run_test "$model" 10 "testing/$test.c"
     done
     [ "$model" = many_one ] && run_test "$model" 8 testing/signal_queue_test.c
     [ "$model" = many_many ] && run_test "$model" 15 testing/kernel_threads_test.c
-    [ "$model" != one_one ] && run_test "$model" 10 testing/ended_joiner_test.c
+    if [ "$model" != one_one ]; then
+        run_test "$model" 10 testing/ended_joiner_test.c
+        run_test "$model" 20 testing/signal_handler_test.c
+    fi
     run_test "$model" 30 testing/malloc_test.c
     run_test "$model" 30 testing/memory_test.c
 done

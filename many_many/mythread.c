@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <time.h>
+#include <poll.h>
 #include <linux/futex.h>
 #include <ucontext.h>
 #include "mythread.h"
@@ -53,6 +54,12 @@ static void futex_wake(int *address){
     syscall(SYS_futex, address, FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
 }
 
+//For a system call that has just failed. All threads share errno, so another thread may have set it to 0 meanwhile.
+static int last_error(){
+    int error = errno;
+    return error ? error : EAGAIN;
+}
+
 //Finds the kernel thread that is running this code, or NULL in main.
 //A thread-local variable cannot be used, because all threads made by our clone call share main's.
 //Only valid while SIGALRM is blocked and until the next switch, because user threads move.
@@ -74,71 +81,80 @@ thDesc *current_thDesc(){
 
 //NULL in main
 static node *current_node(){
-    pause_switching();
+    sigset_t mask;
+    pause_switching(&mask);
     kthread *me = my_kthread();
     node *self = me ? me->current : NULL;
-    resume_switching();
+    resume_switching(&mask);
     return self;
 }
 
-//Sends the signals that thread_kill queued while this thread was not running.
-//The caller has blocked SIGALRM. lockDepth keeps it blocked when release is called in here or in a handler.
-static void deliver_signals(node *self){
-    thDesc *t = self->th;
-    if(t->delivering || __atomic_load_n(&t->sigIndex, __ATOMIC_ACQUIRE) == 0) return;
-    t->delivering = 1;
-    t->lockDepth++;
-    while(1){
-        int sig = 0;
-        acquire(&lock);
-        if(t->sigIndex > 0){
-            sig = t->signalArr[0];
-            t->sigIndex--;
-            memmove(t->signalArr, t->signalArr + 1, t->sigIndex * sizeof(int));
-        }
-        release(&lock);
-        if(sig == 0) break;
-        tgkill(getpid(), gettid(), sig);
+//Takes the first queued signal that mask does not block, or returns 0.
+static int take_signal(thDesc *t, const sigset_t *mask){
+    int sig = 0;
+    if(__atomic_load_n(&t->sigIndex, __ATOMIC_ACQUIRE) == 0) return 0;
+    acquire(&lock);
+    for(int i = 0; i < t->sigIndex && !sig; i++){
+        if(sigismember(mask, t->signalArr[i]) == 1) continue;
+        sig = t->signalArr[i];
+        t->sigIndex--;
+        memmove(t->signalArr + i, t->signalArr + i + 1, (t->sigIndex - i) * sizeof(int));
     }
-    t->lockDepth--;
-    t->delivering = 0;
+    release(&lock);
+    return sig;
+}
+
+//Sends the signals that thread_kill queued while this thread was not running.
+//mask is the thread's own signal mask. Signals that it blocks stay in the queue.
+//A handler may switch threads or queue more signals, so take one signal at a time.
+static void deliver_signals(node *self, const sigset_t *mask){
+    int sig;
+    while((sig = take_signal(self->th, mask)) != 0){
+        tgkill(getpid(), gettid(), sig);
+        let_signals_in(mask); //the handler runs here
+    }
 }
 
 //Gives up the kernel thread and returns when a scheduler picks this thread again, maybe on another kernel thread.
-//SIGALRM must be blocked. The status stays RUNNING until the scheduler has saved the thread,
-//so that no other kernel thread can take it too early.
-static void switch_to_scheduler(int nextStatus){
+//mask is the thread's own signal mask. Switching must be paused. The status stays RUNNING until the scheduler
+//has saved the thread, so that no other kernel thread can take it too early.
+static void switch_to_scheduler(int nextStatus, const sigset_t *mask){
     kthread *me = my_kthread();
     node *self = me->current;
     self->th->nextStatus = nextStatus;
     swapcontext(&self->th->myContext, &me->scheduler_context);
     //me may now be the wrong kernel thread, so do not use it here
-    deliver_signals(self);
+    deliver_signals(self, mask);
 }
 
-//used while waiting for a busy lock, with SIGALRM blocked
-void give_way(){
+//used while waiting for a busy lock, with switching paused
+void give_way(const sigset_t *mask){
     kthread *me = my_kthread();
-    if(me && me->current) switch_to_scheduler(RUNNABLE);
+    if(me && me->current) switch_to_scheduler(RUNNABLE, mask);
     else sched_yield();
 }
 
 //Runs on the kernel thread whose timer fired.
-//The kernel blocks SIGALRM meanwhile, and restores the thread's registers and signal mask when this returns.
-static void sig_handler(int sig){
+//The kernel blocks all signals meanwhile (sa_mask), and restores the thread's registers and signal mask
+//when this returns. lockDepth keeps the timer blocked when release is called in here or in a queued signal's handler.
+static void sig_handler(int sig, siginfo_t *info, void *context){
     (void)sig;
+    (void)info;
     kthread *me = my_kthread();
     if(!me || !me->current) return;
     int saved = errno;
-    switch_to_scheduler(RUNNABLE);
+    node *self = me->current;
+    self->th->lockDepth++;
+    switch_to_scheduler(RUNNABLE, &((ucontext_t *)context)->uc_sigmask);
+    self->th->lockDepth--;
     errno = saved;
 }
 
-//first function of every user thread. The thread starts with SIGALRM blocked.
+//first function of every user thread. The thread starts paused.
 static void wrapper(){
     node *self = my_kthread()->current;
-    deliver_signals(self);
-    unblockSignal();
+    deliver_signals(self, &self->th->startMask);
+    resume_switching(&self->th->startMask);
     self->fD->fPtr(self->fD->args);
     thread_exit(NULL);
 }
@@ -161,8 +177,8 @@ static int is_ready(node *n, double time){
     int status = n->fD->status;
     if(status == RUNNABLE) return 1;
     if(status != WAITING) return 0;
-    if(n->th->waitFor) return get_status(n->th->waitFor) == TERMINATED;
-    return time >= n->th->wakeTime;
+    if(n->th->wakeTime) return time >= n->th->wakeTime;
+    return get_status(n->th->waitFor) == TERMINATED;
 }
 
 //Round robin over all user threads, shared by all kernel threads.
@@ -197,10 +213,10 @@ static void finish_turn(node *n){
     release(&lock);
 }
 
-//One of these runs on every kernel thread, always with SIGALRM blocked.
+//One of these runs on every kernel thread and is always paused.
 static int scheduler(void *arg){
     kthread *me = (kthread *)arg;
-    //wait until init has set up the timer
+    //wait until new_kthread has set up the timer
     acquire(&lock);
     release(&lock);
     if(me->timer == -1) syscall(SYS_exit, 0);
@@ -210,7 +226,8 @@ static int scheduler(void *arg){
     while(1){
         node *next = take_next(me);
         if(!next){
-            syscall(SYS_nanosleep, &idle, NULL);
+            //signals such as Ctrl-C are let in only during this call
+            ppoll(NULL, 0, &idle, &me->idleMask);
             continue;
         }
         me->current = next;
@@ -238,57 +255,68 @@ static void free_stack(char *stack){
     if(stack) munmap(stack,GUARDPSIZE + DEFAULT_STACKSIZE);
 }
 
-//Starts one kernel thread. The caller holds the lock, so SIGALRM is blocked in the new thread too.
-static int new_kthread(){
+//Returns a list entry with a stack for a new kernel thread, or NULL. The caller holds the lock.
+//my_kthread reads the list without the lock, so entries are never removed. One whose kernel thread
+//did not start or has ended is used again.
+static kthread *new_kthread_entry(){
+    static int made;
+    kthread *k = kthread_chain.start;
+    while(k && __atomic_load_n(&k->kid, __ATOMIC_ACQUIRE) != 0) k = k->next;
+    if(k) return k;
+
     char *stack = new_stack();
-    kthread *k = (kthread *)calloc(1,sizeof(kthread));
+    k = (kthread *)calloc(1,sizeof(kthread));
     if(!stack || !k){
         free_stack(stack);
         free(k);
-        return ENOMEM;
+        return NULL;
     }
     k->stack = stack;
-    k->timer = -1;
-    k->self.tid = ULONG_MAX - 1 - kthread_chain.count; //ULONG_MAX means that a lock has no owner
+    k->self.tid = ULONG_MAX - 1 - made++; //ULONG_MAX means that a lock has no owner
     k->self.lockDepth = 1; //never let release unblock SIGALRM in the scheduler
-
-    //The entry must be complete and listed before clone, because the new thread looks for it at once.
     k->next = kthread_chain.start;
     __atomic_store_n(&kthread_chain.start, k, __ATOMIC_RELEASE);
+    return k;
+}
+
+//Starts one kernel thread. mask is the caller's own signal mask. Returns 0 or an error number.
+//The caller holds the lock and has paused switching, so the new thread starts with all signals blocked too.
+static int new_kthread(const sigset_t *mask){
+    kthread *k = new_kthread_entry();
+    if(!k) return ENOMEM;
+    k->timer = -1;
+    k->idleMask = *mask;
+    sigaddset(&k->idleMask, SIGALRM);
+
+    //The entry must be complete and listed before clone, because the new thread looks for it at once.
+    char *stack = k->stack;
     int kid = clone(scheduler, stack+GUARDPSIZE+DEFAULT_STACKSIZE,CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD |CLONE_SYSVSEM|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, k, &k->kid, NULL, &k->kid);
-    if(kid == -1){
-        int error = errno;
-        __atomic_store_n(&kthread_chain.start, k->next, __ATOMIC_RELEASE);
-        free_stack(stack);
-        free(k);
-        return error;
-    }
+    if(kid == -1) return last_error();
 
     struct sigevent event = {0};
     event.sigev_notify = SIGEV_THREAD_ID;
     event.sigev_signo = SIGALRM;
     event._sigev_un._tid = kid;
     int timer;
-    //without a timer the kernel thread ends again. Its small entry stays in the list.
-    if(syscall(SYS_timer_create, CLOCK_MONOTONIC, &event, &timer) == -1) return errno;
+    //without a timer the kernel thread ends again
+    if(syscall(SYS_timer_create, CLOCK_MONOTONIC, &event, &timer) == -1) return last_error();
     k->timer = timer;
     kthread_chain.count++;
     return 0;
 }
 
-//Runs in the first thread_create. Works with fewer kernel threads if not all can be started.
-//The caller holds the lock.
-static int init(){
-    if(kthread_chain.count > 0) return 0;
-    struct sigaction action = {0};
-    action.sa_handler = sig_handler;
-    action.sa_flags = SA_RESTART;
-    sigaction(SIGALRM, &action, NULL);
-
-    int error = 0;
-    for(int i = 0; i < kthread_chain.max_kernel_threads && !error; i++){
-        error = new_kthread();
+//Runs in every thread_create and starts one kernel thread, until there are max_kernel_threads.
+//If that fails, the kernel threads that already exist do the work. The caller holds the lock.
+static int add_kthread(const sigset_t *mask){
+    if(kthread_chain.count >= kthread_chain.max_kernel_threads) return 0;
+    if(kthread_chain.count == 0){
+        struct sigaction action = {0};
+        action.sa_sigaction = sig_handler;
+        action.sa_flags = SA_RESTART | SA_SIGINFO;
+        sigfillset(&action.sa_mask);
+        sigaction(SIGALRM, &action, NULL);
     }
+    int error = new_kthread(mask);
     return kthread_chain.count > 0 ? 0 : error;
 }
 
@@ -312,8 +340,8 @@ static int prepare_context(ucontext_t *context, char *stack){
     return 0;
 }
 
-//Returns NULL on failure. The caller holds the lock, so SIGALRM is blocked in the saved context too.
-static node *new_node(void *func_ptr, void *arg){
+//Returns NULL on failure. The caller has paused switching, so all signals are blocked in the saved context too.
+static node *new_node(void *func_ptr, void *arg, const sigset_t *mask){
     char *stack = new_stack();
     thDesc *t = (thDesc *)calloc(1,sizeof(thDesc));
     funcDesc *f = (funcDesc *)calloc(1,sizeof(funcDesc));
@@ -329,6 +357,9 @@ static node *new_node(void *func_ptr, void *arg){
     f->args = arg;
     f->stack = stack;
     f->status = RUNNABLE;
+    t->lockDepth = 1; //it starts paused
+    t->startMask = *mask;
+    sigdelset(&t->startMask, SIGALRM);
     newNode->th = t;
     newNode->fD = f;
     return newNode;
@@ -375,10 +406,12 @@ static void free_node(node *old){
 //Returns 0, or an error number such as ENOMEM or EAGAIN.
 int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
     (void)attr;
+    sigset_t mask;
+    pause_switching(&mask);
     acquire(&lock);
-    int error = init();
+    int error = add_kthread(&mask);
     if(!error){
-        node *newNode = new_node(func_ptr, arg);
+        node *newNode = new_node(func_ptr, arg, &mask);
         if(newNode){
             add_thread_to_ll(newNode);
             *tt = newNode->th->tid;
@@ -386,6 +419,7 @@ int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
         else error = ENOMEM;
     }
     release(&lock);
+    resume_switching(&mask);
     return error;
 }
 
@@ -395,7 +429,8 @@ int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
 int thread_join(mythread_t *t, void **retval){  
     int error = 0, status;
     node *self = current_node();
-    pause_switching();
+    sigset_t mask;
+    pause_switching(&mask);
     acquire(&lock);
     node *target = find_thread(*t);
     if(!target) error = ESRCH;
@@ -411,10 +446,14 @@ int thread_join(mythread_t *t, void **retval){
         while((status = get_status(target)) != TERMINATED){
             if(self){
                 self->th->waitFor = target;
-                switch_to_scheduler(WAITING);
+                switch_to_scheduler(WAITING, &mask);
             }
-            //main has no scheduler, so the kernel puts it to sleep
-            else futex_wait(&target->fD->status, status);
+            //main has no scheduler, so the kernel puts it to sleep. Signals such as Ctrl-C must still work.
+            else{
+                resume_switching(&mask);
+                futex_wait(&target->fD->status, status);
+                pause_switching(&mask);
+            }
         }
         if(retval) *retval = target->fD->retval;
         acquire(&lock);
@@ -424,7 +463,7 @@ int thread_join(mythread_t *t, void **retval){
         release(&lock);
         free_node(target);
     }
-    resume_switching();
+    resume_switching(&mask);
     return error;
 }
 
@@ -436,9 +475,10 @@ void thread_exit(void *retval){
         while((left = __atomic_load_n(&unfinished, __ATOMIC_ACQUIRE)) != 0) futex_wait(&unfinished, left);
         exit(0);
     }
-    pause_switching();
+    sigset_t mask;
+    pause_switching(&mask);
     self->fD->retval = retval;
-    switch_to_scheduler(TERMINATED);
+    switch_to_scheduler(TERMINATED, &mask);
 }
 
 //Returns 0, ESRCH if the thread is unknown or has ended, EINVAL for an invalid signal,
@@ -452,9 +492,10 @@ int thread_kill(mythread_t *t, int sig){
     node *self = current_node();
     if(self && self->th->tid == *t){
         if(sig == SIGTERM) thread_exit(NULL);
-        pause_switching(); //stay on this kernel thread
-        if(tgkill(getpid(), gettid(), sig) == -1) error = errno;
-        resume_switching();
+        sigset_t mask;
+        pause_switching(&mask); //stay on this kernel thread
+        if(tgkill(getpid(), gettid(), sig) == -1) error = last_error();
+        resume_switching(&mask); //the handler runs here
         return error;
     }
 
@@ -477,7 +518,7 @@ int thread_kill(mythread_t *t, int sig){
     }
     release(&lock);
     //not while holding the lock, because a signal handler may run right here
-    if(whole_process && kill(getpid(), sig) == -1) error = errno;
+    if(whole_process && kill(getpid(), sig) == -1) error = last_error();
     return error;
 }
 
@@ -500,13 +541,14 @@ int nanosleep(const struct timespec *req, struct timespec *rem){
         return -1;
     }
     double end = now() + req->tv_sec + req->tv_nsec / 1e9;
-    pause_switching();
+    sigset_t mask;
+    pause_switching(&mask);
     do{
-        self->th->waitFor = NULL;
         self->th->wakeTime = end;
-        switch_to_scheduler(WAITING);
+        switch_to_scheduler(WAITING, &mask);
     }while(now() < end);
-    resume_switching();
+    self->th->wakeTime = 0;
+    resume_switching(&mask);
     return 0;
 }
 
@@ -529,39 +571,43 @@ extern void __libc_free(void *old);
 
 static int malloc_busy;
 
-static void enter_malloc(){
-    pause_switching();
+static void enter_malloc(sigset_t *mask){
+    pause_switching(mask);
     while(__atomic_exchange_n(&malloc_busy, 1, __ATOMIC_ACQUIRE) != 0) sched_yield();
 }
 
-static void leave_malloc(){
+static void leave_malloc(const sigset_t *mask){
     __atomic_store_n(&malloc_busy, 0, __ATOMIC_RELEASE);
-    resume_switching();
+    resume_switching(mask);
 }
 
 void *malloc(size_t size){
-    enter_malloc();
+    sigset_t mask;
+    enter_malloc(&mask);
     void *result = __libc_malloc(size);
-    leave_malloc();
+    leave_malloc(&mask);
     return result;
 }
 
 void *calloc(size_t count, size_t size){
-    enter_malloc();
+    sigset_t mask;
+    enter_malloc(&mask);
     void *result = __libc_calloc(count, size);
-    leave_malloc();
+    leave_malloc(&mask);
     return result;
 }
 
 void *realloc(void *old, size_t size){
-    enter_malloc();
+    sigset_t mask;
+    enter_malloc(&mask);
     void *result = __libc_realloc(old, size);
-    leave_malloc();
+    leave_malloc(&mask);
     return result;
 }
 
 void free(void *old){
-    enter_malloc();
+    sigset_t mask;
+    enter_malloc(&mask);
     __libc_free(old);
-    leave_malloc();
+    leave_malloc(&mask);
 }

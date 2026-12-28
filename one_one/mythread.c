@@ -11,6 +11,7 @@
 #include <syscall.h>
 #include <sys/wait.h>
 #include <errno.h>
+#include <limits.h>
 #include <linux/futex.h>
 #include "mythread.h"
 #include "lock.h"
@@ -19,6 +20,8 @@ th_linked_list thread_chain;
 
 //protects thread_chain
 static struct spinlock test = {0, -1};
+
+static int unfinished;      //threads that have not called thread_exit
 
 enum threadState{RUNNABLE,TERMINATED,RUNNING,EMBRYO,WAITING};
 
@@ -34,6 +37,18 @@ void traverse(){
         n=n->next;
     }
     return;
+}
+
+//For a system call that has just failed. All threads share errno, so another thread may have set it to 0 meanwhile.
+static int last_error(){
+    int error = errno;
+    return error ? error : EAGAIN;
+}
+
+//one thread less to wait for. main may be waiting in thread_exit.
+static void count_ended(){
+    if(__atomic_sub_fetch(&unfinished, 1, __ATOMIC_ACQ_REL) == 0)
+        syscall(SYS_futex, &unfinished, FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
 }
 
 int wrapper(void *arg){
@@ -122,12 +137,14 @@ int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
 
     //The node must be complete and listed before clone, because the new thread uses it at once.
     add_thread_to_ll(newNode,t,f);
+    __atomic_add_fetch(&unfinished, 1, __ATOMIC_ACQ_REL);
 
     //The kernel writes the thread's id to alive before the thread starts (PARENT_SETTID).
     //When the thread has ended it sets alive to 0 and wakes thread_join (CHILD_CLEARTID).
     int kid = clone(wrapper, new_stack+size,CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD |CLONE_SYSVSEM|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, (void*)newNode, &t->alive, NULL, &t->alive);
     if(kid == -1){
-        int error = errno;
+        int error = last_error();
+        count_ended();
         remove_thread_from_ll(newNode);
         free_node(newNode);
         return error;
@@ -170,16 +187,22 @@ int thread_join(mythread_t *t, void **retval){
     return 0;
 }
 
-//Ends only the calling thread. main has no node, so nobody can join it.
+//Ends the calling thread and never returns. If main calls it, the program ends after the last thread.
 void thread_exit(void *retval){
     node *self = find_self();
-    if(self){
-        self->fD->retval = retval;
-        //with the lock, so that thread_kill cannot signal a kernel id that is no longer ours
-        acquire(&test);
-        __atomic_store_n(&self->fD->status, TERMINATED, __ATOMIC_RELEASE);
-        release(&test);
+    if(!self){
+        //main has no node. exit also writes out what printf still holds back.
+        int left;
+        while((left = __atomic_load_n(&unfinished, __ATOMIC_ACQUIRE)) != 0)
+            syscall(SYS_futex, &unfinished, FUTEX_WAIT, left, NULL, NULL, 0);
+        exit(0);
     }
+    self->fD->retval = retval;
+    //with the lock, so that thread_kill cannot signal a kernel id that is no longer ours
+    acquire(&test);
+    __atomic_store_n(&self->fD->status, TERMINATED, __ATOMIC_RELEASE);
+    release(&test);
+    count_ended();
     syscall(SYS_exit,EXIT_SUCCESS);
 }
 
@@ -192,10 +215,10 @@ int thread_kill(mythread_t *t, int sig){
     if(!target || target->fD->status == TERMINATED) error = ESRCH;
     else if(target->th->alive == gettid()) to_self = 1;
     //the target needs the lock to end, so its kernel id is still valid here
-    else if(tgkill(target->th->pid,target->th->alive,sig) == -1) error = errno;
+    else if(tgkill(target->th->pid,target->th->alive,sig) == -1) error = last_error();
     release(&test);
     //not while holding the lock, because the signal handler runs right here
-    if(to_self && tgkill(getpid(),gettid(),sig) == -1) error = errno;
+    if(to_self && tgkill(getpid(),gettid(),sig) == -1) error = last_error();
     return error;
 }
 
