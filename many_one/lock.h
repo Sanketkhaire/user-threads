@@ -11,6 +11,8 @@ typedef struct spinlock{
 
 void blockSignal();
 void unblockSignal();
+void pause_switching();
+void resume_switching();
 void initlock(struct spinlock *lk);
 void acquire(struct spinlock *lk);
 void release(struct spinlock *lk);

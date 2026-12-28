@@ -32,35 +32,36 @@ void blockSignal()
     return;
 }
 
-static inline uint
-xchg(volatile uint *addr, uint newval)
+//Between these two calls the timer cannot switch threads. Calls can be nested, so count them:
+//only the last resume_switching unblocks SIGALRM.
+void pause_switching()
 {
-  uint result;
+    blockSignal();
+    running_thread->th->lockDepth++;
+}
 
-  asm volatile("lock; xchgl %0, %1" :
-               "+m" (*addr), "=a" (result) :
-               "1" (newval) :
-               "cc");
-  return result;
+void resume_switching()
+{
+    thDesc *self = running_thread->th;
+    if(self->lockDepth > 0 && --self->lockDepth == 0) unblockSignal();
 }
 
 void
 acquire(struct spinlock *lk)
 { 
-  
-  blockSignal();
-  int a = 0;
-  if(!running_thread) a = 2;
-  else a = running_thread->th->tid;
-  if(lk->locked && lk->tid == a){
+  pause_switching();
+  mythread_t self = running_thread->th->tid;
+  if(lk->locked && lk->tid == self){
     perror("acquiring gandlay\n");
 
     exit(1);
   }
-  while(xchg(&lk->locked, 1) != 0)
-    ;
+  //The owner is only switched out if it sleeps or joins while holding the lock.
+  //Spinning would never let it continue, so let other threads run.
+  while(__atomic_exchange_n(&lk->locked, 1, __ATOMIC_ACQUIRE) != 0)
+    switch_to_scheduler();
 
-  lk->tid = a;
+  lk->tid = self;
 }
 
 
@@ -68,16 +69,13 @@ acquire(struct spinlock *lk)
 void
 release(struct spinlock *lk)
 { 
-  int a = 0;
-  if(!running_thread) a = 2;
-  else a = running_thread->th->tid;
-  if(!(lk->locked && lk->tid == a)){
+  if(!(lk->locked && lk->tid == running_thread->th->tid)){
     perror("release gandly\n");
   }
 
   lk->tid = -1;
-  asm volatile("movl $0, %0" : "+m" (lk->locked) : );
+  __atomic_store_n(&lk->locked, 0, __ATOMIC_RELEASE);
 
-  unblockSignal();
+  resume_switching();
 
 }

@@ -2,9 +2,10 @@
 #ifndef MYTHREAD_H
 #define MYTHREAD_H
 
-#include <setjmp.h>
+#include <ucontext.h>
 #define GUARDPSIZE (getpagesize())
 #define DEFAULT_STACKSIZE (4*getpagesize())
+#define MAX_SIGNALS 50
 
 
 
@@ -17,6 +18,7 @@ typedef struct funcDesc{
     void *args;
     void *stack;  
     int status; 
+    void *retval;       //set by thread_exit, read by thread_join
 }funcDesc;
 
 typedef struct thDesc{
@@ -24,10 +26,12 @@ typedef struct thDesc{
     pid_t pid;
     pid_t ppid;
     mythread_t kid;
-    int signalArr[50];
+    int signalArr[MAX_SIGNALS];
     int sigIndex;
-    jmp_buf myContext;
-    jmp_buf exitPoint;
+    ucontext_t myContext;
+    int lockDepth;          //the timer stays blocked while this is above 0
+    struct node *waitFor;   //WAITING: the thread to join, or NULL when sleeping
+    double wakeTime;        //WAITING: when sleep ends
 }thDesc;
 
 //linked list node data structure for storing threads created.
@@ -46,8 +50,7 @@ typedef struct linked_list{
 }th_linked_list;
 
 
-void add_thread_to_ll(thDesc *t, funcDesc *f);
-static int wrapper();
+void switch_to_scheduler();
 int thread_create(mythread_t *t,void *attr, void *func_ptr, void *args);
 int thread_join(mythread_t *t, void **retval);
 void thread_exit(void *retval);
