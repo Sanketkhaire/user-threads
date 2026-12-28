@@ -60,13 +60,14 @@ for model in "${models[@]}"; do
     done
     run_test "$model" 40 "$model/testing/sync_test.c"
 
-    for test in sleep_test nested_lock_test create_race_test guard_page_test return_value_test exit_status_test; do
+    for test in sleep_test nested_lock_test create_race_test guard_page_test return_value_test exit_status_test lock_owner_test; do
         run_test "$model" 10 "testing/$test.c"
     done
     [ "$model" = many_one ] && run_test "$model" 8 testing/signal_queue_test.c
     [ "$model" = many_many ] && run_test "$model" 15 testing/kernel_threads_test.c
-    #one_one does not protect malloc yet (SEC-04)
-    [ "$model" != one_one ] && run_test "$model" 30 testing/malloc_test.c
+    [ "$model" != one_one ] && run_test "$model" 10 testing/ended_joiner_test.c
+    run_test "$model" 30 testing/malloc_test.c
+    run_test "$model" 30 testing/memory_test.c
 done
 
 echo

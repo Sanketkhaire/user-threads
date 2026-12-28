@@ -31,6 +31,7 @@ typedef struct thDesc{
     ucontext_t myContext;
     int lockDepth;          //the timer stays blocked while this is above 0
     struct node *waitFor;   //WAITING: the thread to join, or NULL when sleeping
+    int joined;             //a thread_join is waiting for this thread
     double wakeTime;        //WAITING: when sleep ends
 }thDesc;
 
@@ -46,7 +47,7 @@ typedef struct node{
 typedef struct linked_list{
     node *start;
     node *end;
-    int count;
+    mythread_t count;       //next id
 }th_linked_list;
 
 
@@ -56,6 +57,6 @@ int thread_join(mythread_t *t, void **retval);
 void thread_exit(void *retval);
 int thread_kill(mythread_t *t, int sig);
 void thread_lock(struct spinlock *sl);
-void thread_unlock(struct spinlock *sl);
+int thread_unlock(struct spinlock *sl);
 
 #endif

@@ -35,7 +35,7 @@ void traverse(){
     //printf("jjj\n");
     node *n = thread_chain.start;
     while(n){
-        printf("%ld is tid status : %d count : %d\n",n->th->tid,n->fD->status,thread_chain.count);
+        printf("%lu is tid status : %d count : %lu\n",n->th->tid,n->fD->status,thread_chain.count);
         n = n->next;
     }
 }
@@ -171,6 +171,25 @@ static void add_thread_to_ll(node *newNode){
     thread_chain.end = newNode;
 }
 
+//The caller has paused switching. The scheduler and main are never removed, so there is always a previous node.
+//The scheduler only remembers the thread it ran last. That is the caller, so it cannot be the removed one.
+static void remove_and_free(node *old){
+    node *previous = thread_chain.start;
+    while(previous->next != old) previous = previous->next;
+    previous->next = old->next;
+    if(thread_chain.end == old) thread_chain.end = previous;
+    munmap(old->fD->stack,GUARDPSIZE + DEFAULT_STACKSIZE);
+    free(old->th);
+    free(old->fD);
+    free(old);
+}
+
+//The caller has paused switching. If the thread was waiting in thread_join, its target can be joined again.
+static void mark_ended(node *n){
+    if(n->th->waitFor) n->th->waitFor->th->joined = 0;
+    n->fD->status = TERMINATED;
+}
+
 //Runs in the first thread_create: adds the scheduler and main, and starts the timer. The caller holds the lock.
 static int init(){
     if(thread_chain.start) return 0;
@@ -188,14 +207,13 @@ static int init(){
     return 0;
 }
 
-//finds a thread made by thread_create, so never the scheduler or main
+//Finds a thread made by thread_create, so never the scheduler or main.
+//The caller has paused switching. Otherwise another thread could free the node.
 static node *find_thread(mythread_t id){
-    acquire(&lock);
     node *n = thread_chain.start ? main_node.next : NULL;
     while(n && n->th->tid != id){
         n = n->next;
     }
-    release(&lock);
     return n;
 }
 
@@ -215,22 +233,30 @@ int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
     return newNode ? 0 : ENOMEM;
 }
 
-//Returns 0, ESRCH for an unknown thread, or EDEADLK if a thread joins itself.
+//Waits for the thread, passes back its return value and frees its memory, so each thread can be joined once.
+//Returns 0, ESRCH for an unknown or already joined thread, EINVAL if another thread is joining it,
+//or EDEADLK if a thread joins itself.
 int thread_join(mythread_t *t, void **retval){  
-    node *target = find_thread(*t);
-    if(!target) return ESRCH;
-    if(target == running_thread) return EDEADLK;
-
+    int error = 0;
     pause_switching();
     node *self = running_thread;
-    while(target->fD->status != TERMINATED){
-        self->th->waitFor = target;
-        self->fD->status = WAITING;
-        switch_to_scheduler();
+    node *target = find_thread(*t);
+    if(!target) error = ESRCH;
+    else if(target == self) error = EDEADLK;
+    else if(target->th->joined) error = EINVAL;
+    else{
+        target->th->joined = 1; //nobody else will free it now
+        while(target->fD->status != TERMINATED){
+            self->th->waitFor = target;
+            self->fD->status = WAITING;
+            switch_to_scheduler();
+        }
+        self->th->waitFor = NULL;
+        if(retval) *retval = target->fD->retval;
+        remove_and_free(target);
     }
     resume_switching();
-    if(retval) *retval = target->fD->retval;
-    return 0;
+    return error;
 }
 
 //Ends the calling thread and never returns. If main calls it, the other threads keep running.
@@ -238,7 +264,7 @@ void thread_exit(void *retval){
     if(!thread_chain.start) exit(0);
     pause_switching();
     running_thread->fD->retval = retval;
-    running_thread->fD->status = TERMINATED;
+    mark_ended(running_thread);
     switch_to_scheduler();
 }
 
@@ -248,16 +274,14 @@ void thread_exit(void *retval){
 //Other signals are sent when the target thread runs next.
 int thread_kill(mythread_t *t, int sig){
     if(sig < 0 || sig > SIGRTMAX) return EINVAL;
-    node *target = find_thread(*t);
-    if(!target) return ESRCH;
-
     int error = 0;
     pause_switching();
-    thDesc *th = target->th;
-    if(target->fD->status == TERMINATED) error = ESRCH;
+    node *target = find_thread(*t);
+    thDesc *th = target ? target->th : NULL;
+    if(!target || target->fD->status == TERMINATED) error = ESRCH;
     else if(sig == SIGTERM){
         if(target == running_thread) thread_exit(NULL);
-        target->fD->status = TERMINATED;
+        mark_ended(target);
     }
     else if(sig == 0 || sig == SIGKILL || sig == SIGSTOP || sig == SIGCONT || sig == SIGINT || target == running_thread){
         if(tgkill(th->pid, th->kid, sig) == -1) error = errno;
@@ -303,8 +327,9 @@ void thread_lock(struct spinlock *t){
     acquire(t);
 }
 
-void thread_unlock(struct spinlock *t){
-    release(t);
+//Returns 0, or EPERM if the calling thread does not own the lock. The lock then stays as it is.
+int thread_unlock(struct spinlock *t){
+    return release(t);
 }
 
 //If the timer switched threads halfway through the C library's malloc, the next thread could corrupt its data.

@@ -18,8 +18,8 @@ typedef struct thDesc{
     mythread_t tid;
     pid_t pid;
     pid_t ppid;
-    mythread_t kid;
     pid_t alive;    //kernel thread id while the thread exists, 0 after it has ended. Written by the kernel.
+    int joined;     //a thread_join is waiting for this thread
 }thDesc;
 
 //linked list node data structure for storing threads created.
@@ -31,7 +31,7 @@ typedef struct node{
 
 typedef struct linked_list{
     node *start;
-    int count;
+    mythread_t count;   //last id given to a thread
 }th_linked_list;
 
 
@@ -42,4 +42,4 @@ int thread_join(mythread_t *t, void **retval);
 void thread_exit(void *retval);
 int thread_kill(mythread_t *T, int sig);
 void thread_lock(struct spinlock* sl);
-void thread_unlock(struct spinlock* sl);
+int thread_unlock(struct spinlock* sl);

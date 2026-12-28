@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <unistd.h>
 #include <signal.h>
 #include "mythread.h"
@@ -70,16 +71,18 @@ acquire(struct spinlock *lk)
 
 
 
-void
+//Returns 0, or EPERM if the calling thread does not own the lock. The lock then stays as it is.
+int
 release(struct spinlock *lk)
 {   
-  if(!(lk->locked && lk->tid == current_thDesc()->tid)){
-    perror("release gandly\n");
+  //A thread that does not own the lock could still be moved to another kernel thread during the check.
+  pause_switching();
+  int error = lk->locked && lk->tid == current_thDesc()->tid ? 0 : EPERM;
+  if(!error){
+    lk->tid = -1;
+    __atomic_store_n(&lk->locked, 0, __ATOMIC_RELEASE);
+    resume_switching(); //for the pause in acquire
   }
-
-  lk->tid = -1;
-  __atomic_store_n(&lk->locked, 0, __ATOMIC_RELEASE);
-
   resume_switching();
-
+  return error;
 }

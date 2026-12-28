@@ -34,7 +34,7 @@ static int unfinished;      //user threads that have not ended
 void traverse(){
     node *n = thread_chain.start;
     while(n){
-        printf("%ld is tid status : %d\n",n->th->tid,n->fD->status);
+        printf("%lu is tid status : %d\n",n->th->tid,n->fD->status);
         n=n->next;
     }
 }
@@ -149,6 +149,8 @@ static int get_status(node *n){
 
 //The caller holds the lock, and the thread is not running.
 static void end_thread(node *n){
+    //if the thread was waiting in thread_join, its target can be joined again
+    if(n->th->waitFor) n->th->waitFor->th->joined = 0;
     __atomic_store_n(&n->fD->status, TERMINATED, __ATOMIC_RELEASE);
     __atomic_sub_fetch(&unfinished, 1, __ATOMIC_RELEASE);
     futex_wake(&n->fD->status);
@@ -247,7 +249,7 @@ static int new_kthread(){
     }
     k->stack = stack;
     k->timer = -1;
-    k->self.tid = INT_MAX - kthread_chain.count;
+    k->self.tid = ULONG_MAX - 1 - kthread_chain.count; //ULONG_MAX means that a lock has no owner
     k->self.lockDepth = 1; //never let release unblock SIGALRM in the scheduler
 
     //The entry must be complete and listed before clone, because the new thread looks for it at once.
@@ -341,14 +343,33 @@ static void add_thread_to_ll(node *newNode){
     __atomic_add_fetch(&unfinished, 1, __ATOMIC_RELEASE);
 }
 
+//The caller holds the lock. After it is released, only the thread itself or its joiner may use the node.
 static node *find_thread(mythread_t id){
-    acquire(&lock);
     node *n = thread_chain.start;
     while(n && n->th->tid != id){
         n = n->next;
     }
-    release(&lock);
     return n;
+}
+
+//The caller holds the lock. The thread has ended, and its scheduler has left its stack.
+static void remove_thread_from_ll(node *old){
+    node *previous = NULL;
+    if(thread_chain.start == old) thread_chain.start = old->next;
+    else{
+        previous = thread_chain.start;
+        while(previous->next != old) previous = previous->next;
+        previous->next = old->next;
+    }
+    if(thread_chain.end == old) thread_chain.end = previous;
+    if(last_taken == old) last_taken = previous;
+}
+
+static void free_node(node *old){
+    free_stack(old->fD->stack);
+    free(old->th);
+    free(old->fD);
+    free(old);
 }
 
 //Returns 0, or an error number such as ENOMEM or EAGAIN.
@@ -368,27 +389,43 @@ int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
     return error;
 }
 
-//Returns 0, ESRCH for an unknown thread, or EDEADLK if a thread joins itself.
+//Waits for the thread, passes back its return value and frees its memory, so each thread can be joined once.
+//Returns 0, ESRCH for an unknown or already joined thread, EINVAL if another thread is joining it,
+//or EDEADLK if a thread joins itself.
 int thread_join(mythread_t *t, void **retval){  
-    node *target = find_thread(*t);
+    int error = 0, status;
     node *self = current_node();
-    if(!target) return ESRCH;
-    if(target == self) return EDEADLK;
-
-    int status;
-    if(self){
-        pause_switching();
-        while(get_status(target) != TERMINATED){
-            self->th->waitFor = target;
-            switch_to_scheduler(WAITING);
-        }
-        resume_switching();
+    pause_switching();
+    acquire(&lock);
+    node *target = find_thread(*t);
+    if(!target) error = ESRCH;
+    else if(target == self) error = EDEADLK;
+    else if(target->th->joined) error = EINVAL;
+    else{
+        target->th->joined = 1; //nobody else will free it now
+        if(self) self->th->waitFor = target;
     }
-    //main has no scheduler, so the kernel puts it to sleep
-    else while((status = get_status(target)) != TERMINATED) futex_wait(&target->fD->status, status);
+    release(&lock);
 
-    if(retval) *retval = target->fD->retval;
-    return 0;
+    if(!error){
+        while((status = get_status(target)) != TERMINATED){
+            if(self){
+                self->th->waitFor = target;
+                switch_to_scheduler(WAITING);
+            }
+            //main has no scheduler, so the kernel puts it to sleep
+            else futex_wait(&target->fD->status, status);
+        }
+        if(retval) *retval = target->fD->retval;
+        acquire(&lock);
+        //Not earlier: if TERM ends this thread while it waits for the lock, end_thread needs waitFor.
+        if(self) self->th->waitFor = NULL;
+        remove_thread_from_ll(target);
+        release(&lock);
+        free_node(target);
+    }
+    resume_switching();
+    return error;
 }
 
 //Ends the calling thread and never returns. If main calls it, the program ends after the last thread.
@@ -411,11 +448,9 @@ void thread_exit(void *retval){
 //Other signals are sent when the target thread runs next.
 int thread_kill(mythread_t *t, int sig){
     if(sig < 0 || sig > SIGRTMAX) return EINVAL;
-    node *target = find_thread(*t);
-    if(!target) return ESRCH;
-
-    int error = 0;
-    if(target == current_node()){
+    int error = 0, whole_process = 0;
+    node *self = current_node();
+    if(self && self->th->tid == *t){
         if(sig == SIGTERM) thread_exit(NULL);
         pause_switching(); //stay on this kernel thread
         if(tgkill(getpid(), gettid(), sig) == -1) error = errno;
@@ -424,16 +459,15 @@ int thread_kill(mythread_t *t, int sig){
     }
 
     acquire(&lock);
-    int status = target->fD->status;
-    thDesc *th = target->th;
+    node *target = find_thread(*t);
+    int status = target ? target->fD->status : TERMINATED;
+    thDesc *th = target ? target->th : NULL;
     if(status == TERMINATED) error = ESRCH;
     else if(sig == SIGTERM){
         if(status == RUNNING) th->stop = 1;
         else end_thread(target);
     }
-    else if(sig == SIGKILL || sig == SIGSTOP || sig == SIGCONT || sig == SIGINT){
-        if(kill(getpid(), sig) == -1) error = errno;
-    }
+    else if(sig == SIGKILL || sig == SIGSTOP || sig == SIGCONT || sig == SIGINT) whole_process = 1;
     else if(sig != 0){
         if(th->sigIndex == MAX_SIGNALS) error = EAGAIN;
         else{
@@ -442,6 +476,8 @@ int thread_kill(mythread_t *t, int sig){
         }
     }
     release(&lock);
+    //not while holding the lock, because a signal handler may run right here
+    if(whole_process && kill(getpid(), sig) == -1) error = errno;
     return error;
 }
 
@@ -449,8 +485,9 @@ void thread_lock(struct spinlock *sl){
     acquire(sl);
 }
 
-void thread_unlock(struct spinlock *sl){
-    release(sl);
+//Returns 0, or EPERM if the calling thread does not own the lock. The lock then stays as it is.
+int thread_unlock(struct spinlock *sl){
+    return release(sl);
 }
 
 //The timer would interrupt the normal sleep functions, and they would stop the whole kernel thread.
