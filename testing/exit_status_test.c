@@ -1,35 +1,65 @@
-//thread_exit() must change the status of the calling thread only. For many_many only.
-//The list is built by hand and no scheduler runs, so the result does not depend on timing.
+//thread_exit() must end the calling thread only: finished threads must not run again, and running ones must continue.
 #define _GNU_SOURCE
 #include "test_util.h"
 #include "mythread.h"
 #include "lock.h"
 
 extern th_linked_list thread_chain;
-extern spinlock sl;
+
+#define STATUS_TERMINATED 1 //same value in all three models
+#define FINISHED 10
+#define RUNNING_THREADS 3
+volatile int runs[FINISHED];
+volatile unsigned long beats[RUNNING_THREADS];
+volatile int exiting, stop;
+
+void run_once(void *arg){
+    __atomic_add_fetch(&runs[(long)arg], 1, __ATOMIC_SEQ_CST);
+}
+
+void keep_running(void *arg){
+    while(!stop) beats[(long)arg]++;
+}
+
+void leave(void *arg){
+    exiting = 1;
+    thread_exit(NULL);
+}
+
+int count_terminated(){
+    int count = 0;
+    for(node *n = thread_chain.start; n; n = n->next){
+        if(__atomic_load_n(&n->fD->status, __ATOMIC_ACQUIRE) == STATUS_TERMINATED) count++;
+    }
+    return count;
+}
 
 int main(){
-    int before[4] = {TERMINATED, RUNNING, RUNNING, TERMINATED};
-    int expected[4] = {TERMINATED, TERMINATED, RUNNING, TERMINATED};
-    int kid[4] = {0, gettid(), -1, 0}; //thread 1 is the caller
-    int ok = 1;
+    mythread_t finished[FINISHED], running[RUNNING_THREADS], t;
+    unsigned long before[RUNNING_THREADS];
+    int wrong = 0, stuck = 0;
+    for(long i = 0; i < FINISHED; i++) thread_create(&finished[i], NULL, run_once, (void *)i);
+    for(int i = 0; i < FINISHED; i++) thread_join(&finished[i], NULL);
+    for(long i = 0; i < RUNNING_THREADS; i++) thread_create(&running[i], NULL, keep_running, (void *)i);
+    busy(0.1);
 
-    initlock(&sl);
-    for(int i = 0; i < 4; i++){
-        thDesc *t = calloc(1, sizeof(thDesc));
-        funcDesc *f = calloc(1, sizeof(funcDesc));
-        t->kid = kid[i];
-        f->status = before[i];
-        add_thread_to_ll(t, f);
-    }
-    thread_exit(NULL);
-    for(node *n = thread_chain.start; n; n = n->next){
-        int id = n->th->tid;
-        if(n->fD->status != expected[id]){
-            printf(WHITE"\tthread %d: status is %d, expected %d\n"NONE, id, n->fD->status, expected[id]);
-            ok = 0;
-        }
-    }
-    check(ok, "thread_exit() changes only the calling thread");
+    thread_create(&t, NULL, leave, NULL);
+    check(wait_for_all(&exiting, 1, 3), "a thread calls thread_exit()");
+    thread_join(&t, NULL);
+    check(count_terminated() == FINISHED + 1, "only finished threads are marked as terminated, and they stay so");
+    for(int i = 0; i < RUNNING_THREADS; i++) before[i] = beats[i];
+    busy(0.1);
+    for(int i = 0; i < FINISHED; i++) wrong += runs[i] != 1;
+    //on a busy computer Linux itself can pause a kernel thread for a while, so allow some time
+    double end = now() + 5;
+    do{
+        stuck = 0;
+        for(int i = 0; i < RUNNING_THREADS; i++) stuck += beats[i] == before[i];
+    }while(stuck && now() < end);
+    check(wrong == 0, "finished threads ran exactly once");
+    check(stuck == 0, "running threads continue");
+
+    stop = 1;
+    for(int i = 0; i < RUNNING_THREADS; i++) thread_join(&running[i], NULL);
     finish();
 }

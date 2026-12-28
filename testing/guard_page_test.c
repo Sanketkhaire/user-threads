@@ -12,7 +12,7 @@ void spin(void *arg){
 }
 
 void on_fault(int sig){
-    static const char msg[] = "\tPASS: the guard page stopped the write\n";
+    static const char msg[] = "\tPASS: the guard page stopped the write\n"TEST_FINISHED;
     write(1, msg, sizeof(msg) - 1);
     _exit(0);
 }

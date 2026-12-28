@@ -1,31 +1,42 @@
 #ifndef MNMYTHREAD_H
 #define MNMYTHREAD_H
 
-#include <time.h>
-#include <setjmp.h>
+#include <sys/types.h>
+#include <ucontext.h>
 #define GUARDPSIZE (getpagesize())
 #define DEFAULT_STACKSIZE (4*getpagesize())
+#define MAX_SIGNALS 50
+#define MAX_KTHREADS 64
+#ifndef DEFAULT_KTHREADS
+#define DEFAULT_KTHREADS 3
+#endif
 
-enum threadState{RUNNABLE,TERMINATED,RUNNING,EMBRYO};
+enum threadState{RUNNABLE,TERMINATED,RUNNING,EMBRYO,WAITING};
 
 typedef unsigned long mythread_t;
+
+#include "lock.h"
 
 typedef struct funcDesc{
     void (*fPtr)(void *);
     void *args;
     void *stack;  
-    int status; 
+    int status;             //changed only while holding the list lock
+    void *retval;           //set by thread_exit, read by thread_join
 }funcDesc;
 
 typedef struct thDesc{
     mythread_t tid;
-    pid_t pid;
-    pid_t ppid;
-    mythread_t kid;
-    int signalArr[50];
+    pid_t kid;              //kernel thread that runs this thread now, 0 if none
+    int signalArr[MAX_SIGNALS];
     int sigIndex;
-    jmp_buf myContext;
-    jmp_buf exitPoint;
+    ucontext_t myContext;
+    int delivering;         //deliver_signals is already working for this thread
+    int nextStatus;         //status that the scheduler sets after it has saved the thread
+    int stop;               //set by thread_kill(SIGTERM) while the thread is running
+    int lockDepth;          //the timer stays blocked while this is above 0
+    struct node *waitFor;   //WAITING: the thread to join, or NULL when sleeping
+    double wakeTime;        //WAITING: when sleep ends
 }thDesc;
 
 //linked list node data structure for storing threads created.
@@ -39,30 +50,35 @@ typedef struct node{
 //actual linked list structure enclosing head and tail pointer.
 typedef struct linked_list{
     node *start;
+    node *end;
     int count;
 }th_linked_list;
 
+//Everything in here is used only by the kernel thread itself, except kid and timer, which are set when it is created.
 typedef struct kthread{
-    mythread_t kid;
-    mythread_t tid;//tid which is to be wsheduled on 
+    pid_t kid;              //written by the kernel before the thread starts
+    int timer;              //sends SIGALRM to this kernel thread only, -1 if it could not be created
     void *stack;
+    node *current;          //user thread that is running here, NULL in the scheduler
+    thDesc self;            //lock owner id and lockDepth of the scheduler
+    ucontext_t scheduler_context;
     struct kthread *next;
-    jmp_buf scheduler_context; 
 }kthread;
 
 typedef struct klinked_list{
     kthread *start;
-    kthread *current;//this to be scheduled each time 
+    int count;
     int max_kernel_threads;
 }kth_linked_list;
 
-void add_thread_to_ll(thDesc *t, funcDesc *f);
-void add_kthread_to_ll(kthread *k);
-static int wrapper();
-void mythread_setkthreads(int no_of_kernel_threads);
+thDesc *current_thDesc();
+void give_way();
+int mythread_setkthreads(int no_of_kernel_threads);
 int thread_create(mythread_t *t,void *attr, void *func_ptr, void *args);
 int thread_join(mythread_t *t, void **retval);
 void thread_exit(void *retval);
 int thread_kill(mythread_t *T, int sig);
+void thread_lock(struct spinlock *sl);
+void thread_unlock(struct spinlock *sl);
 
 #endif

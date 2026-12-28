@@ -3,11 +3,10 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <signal.h>
-#include <limits.h>
+#include "mythread.h"
 #include "lock.h"
 
-extern th_linked_list thread_chain;
-// extern enum threadState{RUNNABLE,TERMINATED,RUNNING,EMBRYO};
+#define SPINS 100
 
 void initlock(struct spinlock *lk)
 {
@@ -20,7 +19,6 @@ void unblockSignal()
     sigset_t __signalList;
     sigemptyset(&__signalList);
     sigaddset(&__signalList, SIGALRM);
-    sigaddset(&__signalList, SIGUSR1);
     sigprocmask(SIG_UNBLOCK, &__signalList, NULL);
     return;
 }
@@ -30,53 +28,44 @@ void blockSignal()
     sigset_t __signalList;
     sigemptyset(&__signalList);
     sigaddset(&__signalList, SIGALRM);
-    sigaddset(&__signalList, SIGUSR1);
     sigprocmask(SIG_BLOCK, &__signalList, NULL);
     return;
 }
 
-static inline uint
-xchg(volatile uint *addr, uint newval)
+//Between these two calls the timer cannot switch the calling thread. Calls can be nested, so count them:
+//only the last resume_switching unblocks SIGALRM.
+//Block first: a thread that can still be switched may move to another kernel thread at any moment.
+void pause_switching()
 {
-  uint result;
+    blockSignal();
+    current_thDesc()->lockDepth++;
+}
 
-  asm volatile("lock; xchgl %0, %1" :
-               "+m" (*addr), "=a" (result) :
-               "1" (newval) :
-               "cc");
-  return result;
+void resume_switching()
+{
+    thDesc *self = current_thDesc();
+    if(self->lockDepth > 0 && --self->lockDepth == 0) unblockSignal();
 }
 
 void
 acquire(struct spinlock *lk)
 { 
-
-  blockSignal();
-  int ktid = gettid();
-  node *start = thread_chain.start;
-  int var;
-
-  while(start){
-      if(start->th->kid == ktid){
-          break;
-      }
-      start = start->next;
-  }
-
-  if(!start) var = INT_MIN;
-  else var = start->th->tid;
-
-  if(lk->locked && lk->tid == var){
+  pause_switching();
+  //this belongs to the user thread, so it stays valid if the thread moves in give_way
+  mythread_t self = current_thDesc()->tid;
+  if(lk->locked && lk->tid == self){
     perror("acquiring gandlay\n");
     exit(1);
   }
 
-  while(xchg(&lk->locked, 1) != 0)
-    ;
-  
+  //The owner is probably running on another kernel thread, so try a few times first.
+  //It may also be sleeping with the lock held, so then let other threads run.
+  int tries = 0;
+  while(__atomic_exchange_n(&lk->locked, 1, __ATOMIC_ACQUIRE) != 0){
+    if(++tries % SPINS == 0) give_way();
+  }
 
-  if(!start) printf("\nkkkk\n");
-  lk->tid = var;
+  lk->tid = self;
 }
 
 
@@ -84,27 +73,13 @@ acquire(struct spinlock *lk)
 void
 release(struct spinlock *lk)
 {   
-  int ktid = gettid();
-  node *start = thread_chain.start;
-  int var;
-
-  while(start){
-      if(start->th->kid == ktid){
-          break;
-      }
-      start = start->next;
-  }
-
-  if(!start) var = INT_MIN;
-  else var = start->th->tid;
-  
-  if(!(lk->locked && lk->tid == var)){
+  if(!(lk->locked && lk->tid == current_thDesc()->tid)){
     perror("release gandly\n");
   }
 
   lk->tid = -1;
-  asm volatile("movl $0, %0" : "+m" (lk->locked) : );
+  __atomic_store_n(&lk->locked, 0, __ATOMIC_RELEASE);
 
-  unblockSignal();
+  resume_switching();
 
 }

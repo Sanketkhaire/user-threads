@@ -2,408 +2,529 @@
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <signal.h>
-#include <linux/sched.h>
 #include <sys/mman.h>
 #include <sys/types.h>
 #include <unistd.h>
 #include <sys/syscall.h>
-#include <sys/wait.h>
+#include <errno.h>
 #include <limits.h>
-#include<limits.h>
-#include <setjmp.h>
+#include <time.h>
+#include <linux/futex.h>
+#include <ucontext.h>
 #include "mythread.h"
 #include "lock.h"
 
+#define TIME_SLICE 200000   //nanoseconds
+#define IDLE_TIME 1000000   //nanoseconds
+
+//user threads, in creation order
 th_linked_list thread_chain;
-kth_linked_list kthread_chain={NULL,NULL,3};
-spinlock sl;
+//kernel threads that run them. main is not in this list.
+kth_linked_list kthread_chain = {NULL, 0, DEFAULT_KTHREADS};
 
+//protects both lists, and the status, stop and signalArr fields of every thread
+static spinlock lock = {0, -1};
 
-
-// extern enum threadState state;
-
-sigset_t __signalList;
-
-
-static int wrapper(){
-    int *s = (int*)malloc(sizeof(int));
-    printf("In Wrapper!");
-    node *curr = thread_chain.start;
-    int ktid = gettid();
-
-    acquire(&sl);
-    while(curr){
-        if(curr->fD->status == RUNNING && curr->th->kid == ktid){
-            printf("\n  found  \n");
-            break;
-        }   
-        curr = curr->next;
-    }
-    release(&sl);
-    printf("In wrapper by gettid:%d\n",ktid);
-    if(curr!=NULL){
-        printf("\n  scheduled  \n");
-        funcDesc *f =(funcDesc *)curr->fD;
-        f->fPtr(f->args);
-        thread_exit(NULL);
-    }
-    // else
-    //     printf("HH");
-    //thread_exit((void*)s);
-    // while(1){
-    //     sleep(1);
-    // }
-   
-    printf("scheduled down\n");
-    kthread *start = kthread_chain.start;
-    // exit(1);
-    while(start){
-        if(start->kid == ktid)
-            break;
-        else
-            start=start->next;
-    }
-    // if(!start){ 
-    //     printf("lkkhgffds");
-    //     return 0;
-    // }
-    longjmp(start->scheduler_context,1);
-	return 0;
-}
+static thDesc main_th = {.tid = 1};
+static node *last_taken;    //where take_next continues
+static int unfinished;      //user threads that have not ended
 
 void traverse(){
-    printf("lll\n");
     node *n = thread_chain.start;
     while(n){
-        printf("%ld is tid\n",n->th->tid);
+        printf("%ld is tid status : %d\n",n->th->tid,n->fD->status);
         n=n->next;
     }
 }
 
-//Ref:https://www.ibm.com/docs/en/i/7.3?topic=ssw_ibm_i_73/apis/sigpmsk.htm
-static void setSignals()
-{
-    
-    sigemptyset(&__signalList);
-    sigaddset(&__signalList, SIGALRM);
-    sigaddset(&__signalList, SIGUSR1);
-    sigprocmask(SIG_UNBLOCK, &__signalList, NULL);
-    return;
+static double now(){
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
 }
 
-void add_thread_to_ll(thDesc *t, funcDesc *f){
-    node *newNode = (node *)malloc(sizeof(node));
-    newNode->th = t;
-    newNode->fD = f;
-    newNode->next = NULL;
-    newNode->th->tid = thread_chain.count;
-    (thread_chain.count)++;
-    newNode->next = thread_chain.start;
-    thread_chain.start=newNode;
-    return;
+static void futex_wait(int *address, int value){
+    syscall(SYS_futex, address, FUTEX_WAIT, value, NULL, NULL, 0);
 }
 
-void add_kthread_to_ll(kthread *k){
-    if(kthread_chain.start== NULL){
-        kthread_chain.start = k;
-    }
-    else{
-        //printf("last\n");
-        k->next=kthread_chain.start;
-        kthread_chain.start=k;
-    }
-    return;
-}
-void sig_handler2(){
-    ualarm(0,0);
-    int ktid = gettid();
-    printf("Now control transferred to thread with tid:%ld and cactual ktid:%d\n",kthread_chain.current->kid,ktid);
-    node *start = thread_chain.start;
-    
-    while(start){
-        printf("dowiopppp\n");
-        if(start->fD->status == RUNNING && start->th->kid==ktid){
-            printf("down\n");
-            // start->fD->status = RUNNABLE;
-            break;
-        }
-        start=start->next;
-    }
-    printf("corr\n");
-    if(start!=NULL){
-        printf("gfg");
-                // exit(1);
-        if(setjmp(start->th->myContext)==0)
-            longjmp(kthread_chain.current->scheduler_context,1);
-    }
-    else{
-        
-        printf("else\n");
-        // exit(1);
-        longjmp(kthread_chain.current->scheduler_context,1);
-        //longjmp(scheduler_context_global,2);
-    }
-    printf("uyttr");
+static void futex_wake(int *address){
+    syscall(SYS_futex, address, FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
 }
 
-void sig_handler(){
-    ualarm(0,0);
-    printf("In sig handler:%d\n",gettid());
-    if(kthread_chain.current==NULL){
-        kthread *first_thread = kthread_chain.start;
-        kthread_chain.current = first_thread;
-        int k = tgkill(getpid(),kthread_chain.current->kid,SIGUSR1);
-        printf("%d is k",k);
+//Finds the kernel thread that is running this code, or NULL in main.
+//A thread-local variable cannot be used, because all threads made by our clone call share main's.
+//Only valid while SIGALRM is blocked and until the next switch, because user threads move.
+static kthread *my_kthread(){
+    pid_t kid = gettid();
+    kthread *k = __atomic_load_n(&kthread_chain.start, __ATOMIC_ACQUIRE);
+    while(k && k->kid != kid){
+        k = k->next;
     }
-    else{
-        if(kthread_chain.current->next==NULL){
-            kthread_chain.current=kthread_chain.start;
-            tgkill(getpid(),kthread_chain.current->kid,SIGUSR1);
-        }
-        else{
-            kthread *temp=kthread_chain.current;
-            temp=temp->next;
-            kthread_chain.current=temp;
-            tgkill(getpid(),kthread_chain.current->kid,SIGUSR1);
-        }
-    }
-    return;
+    return k;
 }
 
-int scheduler(void *arg){
-    //setSignals();
-    setSignals();
-    printf("scheduler started for one of kernel threads with kid:%d\n",gettid());
-    //signal(SIGALRM,signal_handler);
-    /*Ref:https://stackoverflow.com/questions/16826898/error-struct-sigevent-has-no-member-named-sigev-notify-thread-id*/
-    /*https://linux.kernel.narkive.com/nVHaTOMT/setitimer-vs-threads-sigalrm-returned-to-which-thread-process-master-or-individual-child*/
-    int ktid = gettid();
-    kthread *start = kthread_chain.start;
-    while(start){
-        if(start->kid == ktid)
-            break;
-        else
-            start=start->next;
-    }
-    node *current = thread_chain.start;
-    while(current){
-        acquire(&sl);
-        node *temp = current;
-        current = current->next;
-        if(!current) current = thread_chain.start;
-        //traverse();
-        //printf("dsjkfh");
-        if(temp->fD->status == RUNNABLE){
-            printf("Runnable thread Found!on scheduler running on kid:%d",gettid());
-            temp->th->kid = ktid;
-            start->tid = temp->th->tid;
-            release(&sl);
-            temp->fD->status = RUNNING;
-            printf("setting ualarm(100,0)\n");
-            ualarm(100,0);
-            if(setjmp(start->scheduler_context)==0)
-                longjmp(temp->th->myContext,1);
-            printf("came here after long jmp to scheduler\n");
-            if(temp->fD->status != TERMINATED)
-                temp->fD->status = RUNNABLE;
-            temp->th->kid = 0;
-            acquire(&sl);
+//Lock owner id and lockDepth of the caller, which is main, a user thread or a scheduler.
+thDesc *current_thDesc(){
+    kthread *me = my_kthread();
+    if(!me) return &main_th;
+    return me->current ? me->current->th : &me->self;
+}
+
+//NULL in main
+static node *current_node(){
+    pause_switching();
+    kthread *me = my_kthread();
+    node *self = me ? me->current : NULL;
+    resume_switching();
+    return self;
+}
+
+//Sends the signals that thread_kill queued while this thread was not running.
+//The caller has blocked SIGALRM. lockDepth keeps it blocked when release is called in here or in a handler.
+static void deliver_signals(node *self){
+    thDesc *t = self->th;
+    if(t->delivering || __atomic_load_n(&t->sigIndex, __ATOMIC_ACQUIRE) == 0) return;
+    t->delivering = 1;
+    t->lockDepth++;
+    while(1){
+        int sig = 0;
+        acquire(&lock);
+        if(t->sigIndex > 0){
+            sig = t->signalArr[0];
+            t->sigIndex--;
+            memmove(t->signalArr, t->signalArr + 1, t->sigIndex * sizeof(int));
         }
-        release(&sl);
+        release(&lock);
+        if(sig == 0) break;
+        tgkill(getpid(), gettid(), sig);
+    }
+    t->lockDepth--;
+    t->delivering = 0;
+}
+
+//Gives up the kernel thread and returns when a scheduler picks this thread again, maybe on another kernel thread.
+//SIGALRM must be blocked. The status stays RUNNING until the scheduler has saved the thread,
+//so that no other kernel thread can take it too early.
+static void switch_to_scheduler(int nextStatus){
+    kthread *me = my_kthread();
+    node *self = me->current;
+    self->th->nextStatus = nextStatus;
+    swapcontext(&self->th->myContext, &me->scheduler_context);
+    //me may now be the wrong kernel thread, so do not use it here
+    deliver_signals(self);
+}
+
+//used while waiting for a busy lock, with SIGALRM blocked
+void give_way(){
+    kthread *me = my_kthread();
+    if(me && me->current) switch_to_scheduler(RUNNABLE);
+    else sched_yield();
+}
+
+//Runs on the kernel thread whose timer fired.
+//The kernel blocks SIGALRM meanwhile, and restores the thread's registers and signal mask when this returns.
+static void sig_handler(int sig){
+    (void)sig;
+    kthread *me = my_kthread();
+    if(!me || !me->current) return;
+    int saved = errno;
+    switch_to_scheduler(RUNNABLE);
+    errno = saved;
+}
+
+//first function of every user thread. The thread starts with SIGALRM blocked.
+static void wrapper(){
+    node *self = my_kthread()->current;
+    deliver_signals(self);
+    unblockSignal();
+    self->fD->fPtr(self->fD->args);
+    thread_exit(NULL);
+}
+
+static int get_status(node *n){
+    return __atomic_load_n(&n->fD->status, __ATOMIC_ACQUIRE);
+}
+
+//The caller holds the lock, and the thread is not running.
+static void end_thread(node *n){
+    __atomic_store_n(&n->fD->status, TERMINATED, __ATOMIC_RELEASE);
+    __atomic_sub_fetch(&unfinished, 1, __ATOMIC_RELEASE);
+    futex_wake(&n->fD->status);
+    futex_wake(&unfinished);
+}
+
+static int is_ready(node *n, double time){
+    int status = n->fD->status;
+    if(status == RUNNABLE) return 1;
+    if(status != WAITING) return 0;
+    if(n->th->waitFor) return get_status(n->th->waitFor) == TERMINATED;
+    return time >= n->th->wakeTime;
+}
+
+//Round robin over all user threads, shared by all kernel threads.
+//Checking a thread and marking it RUNNING is one locked step, so two kernel threads cannot take the same one.
+static node *take_next(kthread *me){
+    node *next = NULL;
+    acquire(&lock);
+    if(thread_chain.start){
+        double time = now();
+        node *first = last_taken && last_taken->next ? last_taken->next : thread_chain.start;
+        node *n = first;
+        do{
+            if(is_ready(n, time)) next = n;
+            n = n->next ? n->next : thread_chain.start;
+        }while(!next && n != first);
+    }
+    if(next){
+        next->fD->status = RUNNING;
+        next->th->kid = me->kid;
+        last_taken = next;
+    }
+    release(&lock);
+    return next;
+}
+
+//The thread is saved now, so other kernel threads may take it.
+static void finish_turn(node *n){
+    acquire(&lock);
+    n->th->kid = 0;
+    if(n->th->stop || n->th->nextStatus == TERMINATED) end_thread(n);
+    else __atomic_store_n(&n->fD->status, n->th->nextStatus, __ATOMIC_RELEASE);
+    release(&lock);
+}
+
+//One of these runs on every kernel thread, always with SIGALRM blocked.
+static int scheduler(void *arg){
+    kthread *me = (kthread *)arg;
+    //wait until init has set up the timer
+    acquire(&lock);
+    release(&lock);
+    if(me->timer == -1) syscall(SYS_exit, 0);
+
+    struct itimerspec slice = {{0, 0}, {0, TIME_SLICE}};
+    struct timespec idle = {0, IDLE_TIME};
+    while(1){
+        node *next = take_next(me);
+        if(!next){
+            syscall(SYS_nanosleep, &idle, NULL);
+            continue;
+        }
+        me->current = next;
+        syscall(SYS_timer_settime, me->timer, 0, &slice, NULL);
+        swapcontext(&me->scheduler_context, &next->th->myContext);
+        me->current = NULL;
+        finish_turn(next);
     }
     return 0;
 }
 
-/*Ref:https://stackoverflow.com/questions/69148708/alternative-to-mangling-jmp-buf-in-c-for-a-context-switch*/
-unsigned long int mangle(unsigned long int p) {
-    unsigned long int ret;
-    asm(" mov %1, %%rax;\n"
-        " xor %%fs:0x30, %%rax;"
-        " rol $0x11, %%rax;"
-        " mov %%rax, %0;"
-        : "=r"(ret)
-        : "r"(p)
-        : "%rax"
-    );
-    return ret;
+//Returns NULL on failure. The lowest page is protected: the stack grows down, so an overflow runs into it and faults.
+static char *new_stack(){
+    size_t size = GUARDPSIZE + DEFAULT_STACKSIZE;
+    char *stack = mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK,-1,0);
+    if(stack == MAP_FAILED) return NULL;
+    if(mprotect(stack,GUARDPSIZE,PROT_NONE) == -1){
+        munmap(stack,size);
+        return NULL;
+    }
+    return stack;
 }
 
-void mythread_setkthreads(int no_of_kthreads){
-    kthread_chain.max_kernel_threads = no_of_kthreads;
-    return;
+static void free_stack(char *stack){
+    if(stack) munmap(stack,GUARDPSIZE + DEFAULT_STACKSIZE);
 }
 
-int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
-    static int kthread_no = 1;
-    static int flag = 0;
-    if(flag==0){
-        flag=1;
-        initlock(&sl);
-        signal(SIGALRM,sig_handler);
-        signal(SIGUSR1,sig_handler2);
+//Starts one kernel thread. The caller holds the lock, so SIGALRM is blocked in the new thread too.
+static int new_kthread(){
+    char *stack = new_stack();
+    kthread *k = (kthread *)calloc(1,sizeof(kthread));
+    if(!stack || !k){
+        free_stack(stack);
+        free(k);
+        return ENOMEM;
     }
-    if(kthread_no <= 3){
-        printf("kernel Thread created in thread_create\n");
-        void *new_stack = mmap(NULL,GUARDPSIZE + DEFAULT_STACKSIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK,-1,0);
-        if(new_stack == MAP_FAILED)
-             printf("|mmap failed!|\n");
-        kthread *k = (kthread *)malloc(sizeof(kthread));
-        k->stack = new_stack;
-        
-        int id = clone(scheduler, new_stack+GUARDPSIZE+DEFAULT_STACKSIZE,CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD |CLONE_SYSVSEM|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, NULL);
-        if(id == -1){
-            printf("|Clone Failed!|\n");
-            //adding error flag here 
-            exit(1);
-        } 
-        add_kthread_to_ll(k);
-        printf("Returned after Clone in thread_Create!");
-        k->kid = id;
-        kthread_no++;
-        //userthread creatiowhile(1){
-    // //    printf("Hello in f:");
-    //     sleep(2);
-    // }n
+    k->stack = stack;
+    k->timer = -1;
+    k->self.tid = INT_MAX - kthread_chain.count;
+    k->self.lockDepth = 1; //never let release unblock SIGALRM in the scheduler
+
+    //The entry must be complete and listed before clone, because the new thread looks for it at once.
+    k->next = kthread_chain.start;
+    __atomic_store_n(&kthread_chain.start, k, __ATOMIC_RELEASE);
+    int kid = clone(scheduler, stack+GUARDPSIZE+DEFAULT_STACKSIZE,CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD |CLONE_SYSVSEM|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, k, &k->kid, NULL, &k->kid);
+    if(kid == -1){
+        int error = errno;
+        __atomic_store_n(&kthread_chain.start, k->next, __ATOMIC_RELEASE);
+        free_stack(stack);
+        free(k);
+        return error;
     }
-    printf("User thread created now!\n");
-    void *u_stack = mmap(NULL,GUARDPSIZE + DEFAULT_STACKSIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK,-1,0);
-    thDesc *t = (thDesc *)malloc(sizeof(thDesc));
-    funcDesc *f = (funcDesc *)malloc(sizeof(funcDesc));
+
+    struct sigevent event = {0};
+    event.sigev_notify = SIGEV_THREAD_ID;
+    event.sigev_signo = SIGALRM;
+    event._sigev_un._tid = kid;
+    int timer;
+    //without a timer the kernel thread ends again. Its small entry stays in the list.
+    if(syscall(SYS_timer_create, CLOCK_MONOTONIC, &event, &timer) == -1) return errno;
+    k->timer = timer;
+    kthread_chain.count++;
+    return 0;
+}
+
+//Runs in the first thread_create. Works with fewer kernel threads if not all can be started.
+//The caller holds the lock.
+static int init(){
+    if(kthread_chain.count > 0) return 0;
+    struct sigaction action = {0};
+    action.sa_handler = sig_handler;
+    action.sa_flags = SA_RESTART;
+    sigaction(SIGALRM, &action, NULL);
+
+    int error = 0;
+    for(int i = 0; i < kthread_chain.max_kernel_threads && !error; i++){
+        error = new_kthread();
+    }
+    return kthread_chain.count > 0 ? 0 : error;
+}
+
+//Sets the number of kernel threads. Returns 0, EINVAL for a bad number, or EBUSY after the first thread_create.
+int mythread_setkthreads(int no_of_kthreads){
+    if(no_of_kthreads < 1 || no_of_kthreads > MAX_KTHREADS) return EINVAL;
+    int error = 0;
+    acquire(&lock);
+    if(kthread_chain.count > 0) error = EBUSY;
+    else kthread_chain.max_kernel_threads = no_of_kthreads;
+    release(&lock);
+    return error;
+}
+
+static int prepare_context(ucontext_t *context, char *stack){
+    if(getcontext(context) == -1) return -1;
+    context->uc_stack.ss_sp = stack + GUARDPSIZE;
+    context->uc_stack.ss_size = DEFAULT_STACKSIZE;
+    context->uc_link = NULL;
+    makecontext(context, wrapper, 0);
+    return 0;
+}
+
+//Returns NULL on failure. The caller holds the lock, so SIGALRM is blocked in the saved context too.
+static node *new_node(void *func_ptr, void *arg){
+    char *stack = new_stack();
+    thDesc *t = (thDesc *)calloc(1,sizeof(thDesc));
+    funcDesc *f = (funcDesc *)calloc(1,sizeof(funcDesc));
+    node *newNode = (node *)calloc(1,sizeof(node));
+    if(!stack || !t || !f || !newNode || prepare_context(&t->myContext, stack) == -1){
+        free_stack(stack);
+        free(t);
+        free(f);
+        free(newNode);
+        return NULL;
+    }
     f->fPtr = func_ptr;
     f->args = arg;
-    f->stack = u_stack;
-    t->myContext->__jmpbuf[6] = mangle((long int)(u_stack+GUARDPSIZE+DEFAULT_STACKSIZE));
-    t->myContext->__jmpbuf[7] = mangle((long int)wrapper);
-    /*
-    t->sigIndex = 0;
-    for(int j = 0; j < 50; j++){
-        t->signalArr[j] = 0;
-    }
-    */
-    t->pid = getpid();
-    t->ppid = getppid();
-    add_thread_to_ll(t, f);
-    printf("Thread addded to linked list and marked as runnable\n");
-    *tt = t->tid;
+    f->stack = stack;
     f->status = RUNNABLE;
+    newNode->th = t;
+    newNode->fD = f;
+    return newNode;
+}
+
+//the caller holds the lock
+static void add_thread_to_ll(node *newNode){
+    newNode->th->tid = 2 + thread_chain.count++; //1 is main
+    if(thread_chain.end) thread_chain.end->next = newNode;
+    else thread_chain.start = newNode;
+    thread_chain.end = newNode;
+    __atomic_add_fetch(&unfinished, 1, __ATOMIC_RELEASE);
+}
+
+static node *find_thread(mythread_t id){
+    acquire(&lock);
+    node *n = thread_chain.start;
+    while(n && n->th->tid != id){
+        n = n->next;
+    }
+    release(&lock);
+    return n;
+}
+
+//Returns 0, or an error number such as ENOMEM or EAGAIN.
+int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
+    (void)attr;
+    acquire(&lock);
+    int error = init();
+    if(!error){
+        node *newNode = new_node(func_ptr, arg);
+        if(newNode){
+            add_thread_to_ll(newNode);
+            *tt = newNode->th->tid;
+        }
+        else error = ENOMEM;
+    }
+    release(&lock);
+    return error;
+}
+
+//Returns 0, ESRCH for an unknown thread, or EDEADLK if a thread joins itself.
+int thread_join(mythread_t *t, void **retval){  
+    node *target = find_thread(*t);
+    node *self = current_node();
+    if(!target) return ESRCH;
+    if(target == self) return EDEADLK;
+
+    int status;
+    if(self){
+        pause_switching();
+        while(get_status(target) != TERMINATED){
+            self->th->waitFor = target;
+            switch_to_scheduler(WAITING);
+        }
+        resume_switching();
+    }
+    //main has no scheduler, so the kernel puts it to sleep
+    else while((status = get_status(target)) != TERMINATED) futex_wait(&target->fD->status, status);
+
+    if(retval) *retval = target->fD->retval;
     return 0;
 }
 
-int thread_join(mythread_t *t, void **retval){  
-    node *temp = thread_chain.start;
-    
-    acquire(&sl);
-    while(temp){
-        if(temp->th->tid == *t){
-            printf("\nkids : %ld\n",temp->th->tid);
-            break;
-        }
-        temp = temp->next;
+//Ends the calling thread and never returns. If main calls it, the program ends after the last thread.
+void thread_exit(void *retval){
+    node *self = current_node();
+    if(!self){
+        int left;
+        while((left = __atomic_load_n(&unfinished, __ATOMIC_ACQUIRE)) != 0) futex_wait(&unfinished, left);
+        exit(0);
     }
-    release(&sl);
+    pause_switching();
+    self->fD->retval = retval;
+    switch_to_scheduler(TERMINATED);
+}
 
-    if(temp){
-        printf("\nstatus : %d\n",temp->fD->status);
-        while(temp->fD->status != TERMINATED)
-            ;
-        return 0;
+//Returns 0, ESRCH if the thread is unknown or has ended, EINVAL for an invalid signal,
+//or EAGAIN if too many signals are already waiting for the thread.
+//TERM ends only the target thread. If it is running on another kernel thread, it ends at its next switch.
+//KILL, STOP, CONT and INT go to the whole process at once.
+//Other signals are sent when the target thread runs next.
+int thread_kill(mythread_t *t, int sig){
+    if(sig < 0 || sig > SIGRTMAX) return EINVAL;
+    node *target = find_thread(*t);
+    if(!target) return ESRCH;
+
+    int error = 0;
+    if(target == current_node()){
+        if(sig == SIGTERM) thread_exit(NULL);
+        pause_switching(); //stay on this kernel thread
+        if(tgkill(getpid(), gettid(), sig) == -1) error = errno;
+        resume_switching();
+        return error;
     }
-    else{
-        printf("not found!");
+
+    acquire(&lock);
+    int status = target->fD->status;
+    thDesc *th = target->th;
+    if(status == TERMINATED) error = ESRCH;
+    else if(sig == SIGTERM){
+        if(status == RUNNING) th->stop = 1;
+        else end_thread(target);
+    }
+    else if(sig == SIGKILL || sig == SIGSTOP || sig == SIGCONT || sig == SIGINT){
+        if(kill(getpid(), sig) == -1) error = errno;
+    }
+    else if(sig != 0){
+        if(th->sigIndex == MAX_SIGNALS) error = EAGAIN;
+        else{
+            th->signalArr[th->sigIndex] = sig;
+            __atomic_add_fetch(&th->sigIndex, 1, __ATOMIC_RELEASE);
+        }
+    }
+    release(&lock);
+    return error;
+}
+
+void thread_lock(struct spinlock *sl){
+    acquire(sl);
+}
+
+void thread_unlock(struct spinlock *sl){
+    release(sl);
+}
+
+//The timer would interrupt the normal sleep functions, and they would stop the whole kernel thread.
+//These versions replace them: only the calling thread waits, always for the full time.
+int nanosleep(const struct timespec *req, struct timespec *rem){
+    node *self = current_node();
+    if(!self) return syscall(SYS_nanosleep, req, rem);
+    if(req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec > 999999999){
+        errno = EINVAL;
         return -1;
     }
-
+    double end = now() + req->tv_sec + req->tv_nsec / 1e9;
+    pause_switching();
+    do{
+        self->th->waitFor = NULL;
+        self->th->wakeTime = end;
+        switch_to_scheduler(WAITING);
+    }while(now() < end);
+    resume_switching();
+    return 0;
 }
 
-
-
-void thread_exit(void *retval){
-    
-    node *temp = thread_chain.start;
-    int ktid = gettid();
-
-    acquire(&sl);
-    while(temp){
-        if(temp->fD->status = RUNNING && temp->th->kid == ktid){
-            temp->fD->status = TERMINATED;
-            break;
-        }
-        temp=temp->next;
-    }
-    release(&sl);
-    
-    return;
+unsigned int sleep(unsigned int seconds){
+    struct timespec t = {seconds, 0}, left = {0, 0};
+    return nanosleep(&t, &left) == 0 ? 0 : left.tv_sec;
 }
 
-
-
-int thread_kill(mythread_t *t, int sig){
-    node *temp = thread_chain.start;
-
-    while(temp){
-        if(temp->th->tid == *t){
-            break;
-        }
-        temp=temp->next;
-    }
-
-    if(temp){
-
-        if(temp->fD->status == RUNNING){
-            if(sig == SIGKILL || sig == SIGCONT || sig == SIGSTOP || sig == SIGINT){
-                int m = tgkill(temp->th->pid,temp->th->kid,sig);
-                if(m == -1)
-                    printf("Not killed!");
-            }
-            else if(sig == SIGTERM){
-                thread_exit(NULL);
-            }
-        }
-        else if(temp->fD->status != TERMINATED){    
-            if(sig == SIGKILL || sig == SIGCONT || sig == SIGSTOP || sig == SIGINT){
-                int m = tgkill(temp->th->pid,temp->th->kid,sig);
-                if(m == -1)
-                    printf("Not killed!");
-            }
-            else if(sig == SIGTERM){
-                acquire(&sl);
-                temp->fD->status = TERMINATED;
-                release(&sl);
-            }
-            else{
-                temp->th->signalArr[temp->th->sigIndex++] = sig;
-            }
-        }
-    }
+int usleep(useconds_t microseconds){
+    struct timespec t = {microseconds / 1000000, microseconds % 1000000 * 1000};
+    return nanosleep(&t, NULL);
 }
 
-/*
+//The C library does not know about our threads, so its malloc does not protect itself against them.
+//These versions replace it: they let in one thread at a time and call the original functions.
+extern void *__libc_malloc(size_t size);
+extern void *__libc_calloc(size_t count, size_t size);
+extern void *__libc_realloc(void *old, size_t size);
+extern void __libc_free(void *old);
 
-//     node *n = thread_chain.start->next;
-//     pid_t pid=getpid();
-//     while(n){
-//         if(n->th->
-//         n=n->next;
-//     }
-//     if(sig == SIGKILL || sig == SIGTERM){
-//         int m= tgkill(pid,*t,sig);
-//         if(m==-1)
-//             printf("Not killed!");
-//     }
-//     else if(sig == SIGSTOP){
-//         int m= tgkill(pid,*t,sig);
-//         if(m==-1)
-//             printf("Not Stopped!");
+static int malloc_busy;
 
-//     }
-//     else if(sig == SIGCONT){
-//          int m= tgkill(pid,*t,sig);
-//         if(m==-1)
-//             printf("Not Continued!");
+static void enter_malloc(){
+    pause_switching();
+    while(__atomic_exchange_n(&malloc_busy, 1, __ATOMIC_ACQUIRE) != 0) sched_yield();
+}
 
-//     }
+static void leave_malloc(){
+    __atomic_store_n(&malloc_busy, 0, __ATOMIC_RELEASE);
+    resume_switching();
+}
 
-// }
-*/
+void *malloc(size_t size){
+    enter_malloc();
+    void *result = __libc_malloc(size);
+    leave_malloc();
+    return result;
+}
 
+void *calloc(size_t count, size_t size){
+    enter_malloc();
+    void *result = __libc_calloc(count, size);
+    leave_malloc();
+    return result;
+}
+
+void *realloc(void *old, size_t size){
+    enter_malloc();
+    void *result = __libc_realloc(old, size);
+    leave_malloc();
+    return result;
+}
+
+void free(void *old){
+    enter_malloc();
+    __libc_free(old);
+    leave_malloc();
+}
