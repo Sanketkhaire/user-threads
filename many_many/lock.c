@@ -4,9 +4,10 @@
 #include <unistd.h>
 #include <signal.h>
 #include <limits.h>
+#include "mythread.h"
 #include "lock.h"
 
-extern th_linked_list thread_chain;
+static int main_depth; //main has no kthread entry
 // extern enum threadState{RUNNABLE,TERMINATED,RUNNING,EMBRYO};
 
 void initlock(struct spinlock *lk)
@@ -43,40 +44,30 @@ xchg(volatile uint *addr, uint newval)
   asm volatile("lock; xchgl %0, %1" :
                "+m" (*addr), "=a" (result) :
                "1" (newval) :
-               "cc");
+               "cc", "memory");
   return result;
 }
 
+//A thread that holds a lock stays on its kernel thread, so the kernel thread's id is the owner.
 void
 acquire(struct spinlock *lk)
 { 
 
   blockSignal();
   int ktid = gettid();
-  node *start = thread_chain.start;
-  int var;
+  kthread *k = find_kthread();
+  if(k) k->depth++;
+  else main_depth++;
 
-  while(start){
-      if(start->th->kid == ktid){
-          break;
-      }
-      start = start->next;
-  }
-
-  if(!start) var = INT_MIN;
-  else var = start->th->tid;
-
-  if(lk->locked && lk->tid == var){
+  if(lk->locked && lk->tid == ktid){
     perror("acquiring gandlay\n");
     exit(1);
   }
 
   while(xchg(&lk->locked, 1) != 0)
     ;
-  
 
-  if(!start) printf("\nkkkk\n");
-  lk->tid = var;
+  lk->tid = ktid;
 }
 
 
@@ -84,27 +75,16 @@ acquire(struct spinlock *lk)
 void
 release(struct spinlock *lk)
 {   
-  int ktid = gettid();
-  node *start = thread_chain.start;
-  int var;
-
-  while(start){
-      if(start->th->kid == ktid){
-          break;
-      }
-      start = start->next;
-  }
-
-  if(!start) var = INT_MIN;
-  else var = start->th->tid;
-  
-  if(!(lk->locked && lk->tid == var)){
+  if(!(lk->locked && lk->tid == gettid())){
     perror("release gandly\n");
+    return;
   }
 
   lk->tid = -1;
-  asm volatile("movl $0, %0" : "+m" (lk->locked) : );
+  asm volatile("movl $0, %0" : "+m" (lk->locked) : : "memory");
 
-  unblockSignal();
+  kthread *k = find_kthread();
+  int depth = k ? --k->depth : --main_depth;
+  if(depth == 0) unblockSignal();
 
 }

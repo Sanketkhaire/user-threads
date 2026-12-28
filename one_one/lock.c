@@ -21,7 +21,7 @@ xchg(volatile uint *addr, uint newval)
   asm volatile("lock; xchgl %0, %1" :
                "+m" (*addr), "=a" (result) :
                "1" (newval) :
-               "cc");
+               "cc", "memory");
   return result;
 }
 
@@ -47,9 +47,10 @@ release(spinlock *lk)
 {
   if(!(lk->locked && lk->tid == gettid())){
     perror("release gandly\n");
+    return;
   }
 
   lk->tid = -1;
-  asm volatile("movl $0, %0" : "+m" (lk->locked) : );
+  asm volatile("movl $0, %0" : "+m" (lk->locked) : : "memory");
 
 }

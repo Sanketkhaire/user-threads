@@ -115,7 +115,8 @@ void thread_lock_test(){
     initlock(&sl);
     thread_create(&t1,NULL, f1,NULL);
     thread_create(&t2,NULL, f2,NULL);
-    sleep(4);
+    thread_join(&t1,NULL);
+    thread_join(&t2,NULL);
     printf(WHITE"\tvalue of c1 = %ld, c2 = %ld\n"NONE,c1,c2);
     printf(WHITE"\tvalue of c = %ld\n"NONE,c);
     if(c==c1+c2)

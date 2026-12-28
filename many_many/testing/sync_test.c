@@ -64,9 +64,11 @@ int main(){
     initlock(&sl);
     thread_create(&t1,NULL, f1,NULL);
     thread_create(&t2,NULL, f2,NULL);
-    thread_create(&t2,NULL, f3,NULL);
+    thread_create(&t3,NULL, f3,NULL);
 
-    sleep(4);
+    thread_join(&t1,NULL);
+    thread_join(&t2,NULL);
+    thread_join(&t3,NULL);
     printf(WHITE"\tvalue of c1 = %ld, c2 = %ld, c3 = %ld\n"NONE,c1,c2,c3);
     printf(WHITE"\tvalue of c = %ld\n"NONE,c);
     if(c==c1+c2+c3)

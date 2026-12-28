@@ -8,6 +8,8 @@
 
 extern node* running_thread;
 
+static int depth; //locks that the running thread holds. It cannot be switched out while it holds one.
+
 void initlock(struct spinlock *lk)
 {
   lk->locked = 0;
@@ -40,7 +42,7 @@ xchg(volatile uint *addr, uint newval)
   asm volatile("lock; xchgl %0, %1" :
                "+m" (*addr), "=a" (result) :
                "1" (newval) :
-               "cc");
+               "cc", "memory");
   return result;
 }
 
@@ -49,6 +51,7 @@ acquire(struct spinlock *lk)
 { 
   
   blockSignal();
+  depth++;
   int a = 0;
   if(!running_thread) a = 2;
   else a = running_thread->th->tid;
@@ -73,11 +76,12 @@ release(struct spinlock *lk)
   else a = running_thread->th->tid;
   if(!(lk->locked && lk->tid == a)){
     perror("release gandly\n");
+    return;
   }
 
   lk->tid = -1;
-  asm volatile("movl $0, %0" : "+m" (lk->locked) : );
+  asm volatile("movl $0, %0" : "+m" (lk->locked) : : "memory");
 
-  unblockSignal();
+  if(--depth == 0) unblockSignal();
 
 }

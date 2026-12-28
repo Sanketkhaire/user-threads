@@ -12,63 +12,45 @@
 #include <limits.h>
 #include<limits.h>
 #include <setjmp.h>
+#include <time.h>
 #include "mythread.h"
 #include "lock.h"
 
 th_linked_list thread_chain;
 kth_linked_list kthread_chain={NULL,NULL,3};
-spinlock sl;
+static spinlock sl;
 
 
 
 // extern enum threadState state;
 
-sigset_t __signalList;
+//the kernel thread that runs this code, NULL in main. Signals must be blocked, or the caller may move to another one.
+kthread *find_kthread(){
+    int ktid = gettid();
+    kthread *k = kthread_chain.start;
+    while(k && k->kid != ktid)
+        k = k->next;
+    return k;
+}
 
-
+//a new thread starts with the signals blocked, release unblocks them
 static int wrapper(){
-    int *s = (int*)malloc(sizeof(int));
-    printf("In Wrapper!");
     node *curr = thread_chain.start;
     int ktid = gettid();
 
     acquire(&sl);
     while(curr){
         if(curr->fD->status == RUNNING && curr->th->kid == ktid){
-            printf("\n  found  \n");
             break;
         }   
         curr = curr->next;
     }
     release(&sl);
-    printf("In wrapper by gettid:%d\n",ktid);
     if(curr!=NULL){
-        printf("\n  scheduled  \n");
         funcDesc *f =(funcDesc *)curr->fD;
         f->fPtr(f->args);
         thread_exit(NULL);
     }
-    // else
-    //     printf("HH");
-    //thread_exit((void*)s);
-    // while(1){
-    //     sleep(1);
-    // }
-   
-    printf("scheduled down\n");
-    kthread *start = kthread_chain.start;
-    // exit(1);
-    while(start){
-        if(start->kid == ktid)
-            break;
-        else
-            start=start->next;
-    }
-    // if(!start){ 
-    //     printf("lkkhgffds");
-    //     return 0;
-    // }
-    longjmp(start->scheduler_context,1);
 	return 0;
 }
 
@@ -81,26 +63,17 @@ void traverse(){
     }
 }
 
-//Ref:https://www.ibm.com/docs/en/i/7.3?topic=ssw_ibm_i_73/apis/sigpmsk.htm
-static void setSignals()
-{
-    
-    sigemptyset(&__signalList);
-    sigaddset(&__signalList, SIGALRM);
-    sigaddset(&__signalList, SIGUSR1);
-    sigprocmask(SIG_UNBLOCK, &__signalList, NULL);
-    return;
-}
-
 void add_thread_to_ll(thDesc *t, funcDesc *f){
     node *newNode = (node *)malloc(sizeof(node));
     newNode->th = t;
     newNode->fD = f;
     newNode->next = NULL;
+    acquire(&sl);
     newNode->th->tid = thread_chain.count;
     (thread_chain.count)++;
     newNode->next = thread_chain.start;
     thread_chain.start=newNode;
+    release(&sl);
     return;
 }
 
@@ -115,100 +88,87 @@ void add_kthread_to_ll(kthread *k){
     }
     return;
 }
+//Runs on the kernel thread that has to switch: saves its user thread and goes to its own scheduler.
 void sig_handler2(){
-    ualarm(0,0);
+    blockSignal();
     int ktid = gettid();
-    printf("Now control transferred to thread with tid:%ld and cactual ktid:%d\n",kthread_chain.current->kid,ktid);
     node *start = thread_chain.start;
     
     while(start){
-        printf("dowiopppp\n");
         if(start->fD->status == RUNNING && start->th->kid==ktid){
-            printf("down\n");
-            // start->fD->status = RUNNABLE;
             break;
         }
         start=start->next;
     }
-    printf("corr\n");
     if(start!=NULL){
-        printf("gfg");
-                // exit(1);
         if(setjmp(start->th->myContext)==0)
-            longjmp(kthread_chain.current->scheduler_context,1);
+            longjmp(find_kthread()->scheduler_context,1);
+        //the thread goes on here, maybe on another kernel thread
     }
     else{
-        
-        printf("else\n");
-        // exit(1);
-        longjmp(kthread_chain.current->scheduler_context,1);
-        //longjmp(scheduler_context_global,2);
+        longjmp(find_kthread()->scheduler_context,1);
     }
-    printf("uyttr");
 }
 
+//Runs on any thread and asks one kernel thread after the other to switch.
 void sig_handler(){
-    ualarm(0,0);
-    printf("In sig handler:%d\n",gettid());
-    if(kthread_chain.current==NULL){
-        kthread *first_thread = kthread_chain.start;
-        kthread_chain.current = first_thread;
-        int k = tgkill(getpid(),kthread_chain.current->kid,SIGUSR1);
-        printf("%d is k",k);
-    }
-    else{
-        if(kthread_chain.current->next==NULL){
-            kthread_chain.current=kthread_chain.start;
-            tgkill(getpid(),kthread_chain.current->kid,SIGUSR1);
-        }
-        else{
-            kthread *temp=kthread_chain.current;
-            temp=temp->next;
-            kthread_chain.current=temp;
-            tgkill(getpid(),kthread_chain.current->kid,SIGUSR1);
-        }
-    }
+    ualarm(100,0); //next tick, also if the chosen kernel thread has nothing to run
+    //read current only once, because on a slow computer the next tick can change it already
+    kthread *next = kthread_chain.current;
+    if(next!=NULL)
+        next = next->next;
+    if(next==NULL)
+        next = kthread_chain.start;
+    kthread_chain.current = next;
+    tgkill(getpid(),next->kid,SIGUSR1);
     return;
 }
 
+void my_signal_handler(node *curr){
+    int temp = 0;
+    while(temp < curr->th->sigIndex){
+        tgkill(getpid(),gettid(),curr->th->signalArr[temp]);
+        temp++;
+    }
+    curr->th->sigIndex = 0;
+    return;
+}
+
+//SIGALRM and SIGUSR1 are always blocked in here, because depth is 1.
 int scheduler(void *arg){
-    //setSignals();
-    setSignals();
-    printf("scheduler started for one of kernel threads with kid:%d\n",gettid());
-    //signal(SIGALRM,signal_handler);
     /*Ref:https://stackoverflow.com/questions/16826898/error-struct-sigevent-has-no-member-named-sigev-notify-thread-id*/
     /*https://linux.kernel.narkive.com/nVHaTOMT/setitimer-vs-threads-sigalrm-returned-to-which-thread-process-master-or-individual-child*/
     int ktid = gettid();
-    kthread *start = kthread_chain.start;
-    while(start){
-        if(start->kid == ktid)
-            break;
-        else
-            start=start->next;
-    }
+    kthread *start = find_kthread();
+    //the first user thread is added just after the first kernel thread
+    while(!thread_chain.start)
+        sched_yield();
+    ualarm(100,0);
     node *current = thread_chain.start;
     while(current){
-        acquire(&sl);
         node *temp = current;
         current = current->next;
         if(!current) current = thread_chain.start;
         //traverse();
-        //printf("dsjkfh");
+        if(temp->fD->status != RUNNABLE) continue;
+        acquire(&sl); //and check again, another kernel thread may have taken it
         if(temp->fD->status == RUNNABLE){
-            printf("Runnable thread Found!on scheduler running on kid:%d",gettid());
+            //take it before release, so that no other kernel thread can take it too
+            temp->fD->status = RUNNING;
             temp->th->kid = ktid;
             start->tid = temp->th->tid;
+            my_signal_handler(temp);
             release(&sl);
-            temp->fD->status = RUNNING;
-            printf("setting ualarm(100,0)\n");
-            ualarm(100,0);
+            start->depth = 0;
             if(setjmp(start->scheduler_context)==0)
                 longjmp(temp->th->myContext,1);
-            printf("came here after long jmp to scheduler\n");
+            start->depth = 1;
+            acquire(&sl);
+            temp->th->kid = 0;
+            if(temp->th->stop)
+                temp->fD->status = TERMINATED;
             if(temp->fD->status != TERMINATED)
                 temp->fD->status = RUNNABLE;
-            temp->th->kid = 0;
-            acquire(&sl);
         }
         release(&sl);
     }
@@ -243,37 +203,41 @@ int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
         signal(SIGALRM,sig_handler);
         signal(SIGUSR1,sig_handler2);
     }
-    if(kthread_no <= 3){
-        printf("kernel Thread created in thread_create\n");
+    acquire(&sl); //the new kernel thread also starts with the signals blocked
+    if(kthread_no <= kthread_chain.max_kernel_threads){
         void *new_stack = mmap(NULL,GUARDPSIZE + DEFAULT_STACKSIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK,-1,0);
         if(new_stack == MAP_FAILED)
-             printf("|mmap failed!|\n");
-        kthread *k = (kthread *)malloc(sizeof(kthread));
+             exit(1);
+        mprotect(new_stack,GUARDPSIZE,PROT_NONE);
+        kthread *k = (kthread *)calloc(1,sizeof(kthread));
         k->stack = new_stack;
+        k->depth = 1;
+        //add it first, because the new thread looks for it. The kernel writes kid before the thread starts.
+        add_kthread_to_ll(k);
         
-        int id = clone(scheduler, new_stack+GUARDPSIZE+DEFAULT_STACKSIZE,CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD |CLONE_SYSVSEM|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, NULL);
+        int id = clone(scheduler, new_stack+GUARDPSIZE+DEFAULT_STACKSIZE,CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD |CLONE_SYSVSEM|CLONE_PARENT_SETTID, NULL, &k->kid);
         if(id == -1){
             printf("|Clone Failed!|\n");
             //adding error flag here 
             exit(1);
         } 
-        add_kthread_to_ll(k);
-        printf("Returned after Clone in thread_Create!");
-        k->kid = id;
         kthread_no++;
         //userthread creatiowhile(1){
     // //    printf("Hello in f:");
     //     sleep(2);
     // }n
     }
-    printf("User thread created now!\n");
+    release(&sl);
     void *u_stack = mmap(NULL,GUARDPSIZE + DEFAULT_STACKSIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK,-1,0);
-    thDesc *t = (thDesc *)malloc(sizeof(thDesc));
+    if(u_stack == MAP_FAILED) return -1;
+    mprotect(u_stack,GUARDPSIZE,PROT_NONE);
+    //calloc, because longjmp also reads the part of myContext that is not filled in below
+    thDesc *t = (thDesc *)calloc(1,sizeof(thDesc));
     funcDesc *f = (funcDesc *)malloc(sizeof(funcDesc));
     f->fPtr = func_ptr;
     f->args = arg;
     f->stack = u_stack;
-    t->myContext->__jmpbuf[6] = mangle((long int)(u_stack+GUARDPSIZE+DEFAULT_STACKSIZE));
+    t->myContext->__jmpbuf[6] = mangle((long int)(u_stack+GUARDPSIZE+DEFAULT_STACKSIZE-8)); //-8: alignment that x86-64 expects at the start of a function
     t->myContext->__jmpbuf[7] = mangle((long int)wrapper);
     /*
     t->sigIndex = 0;
@@ -283,10 +247,9 @@ int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
     */
     t->pid = getpid();
     t->ppid = getppid();
-    add_thread_to_ll(t, f);
-    printf("Thread addded to linked list and marked as runnable\n");
-    *tt = t->tid;
     f->status = RUNNABLE;
+    add_thread_to_ll(t, f);
+    *tt = t->tid;
     return 0;
 }
 
@@ -296,7 +259,6 @@ int thread_join(mythread_t *t, void **retval){
     acquire(&sl);
     while(temp){
         if(temp->th->tid == *t){
-            printf("\nkids : %ld\n",temp->th->tid);
             break;
         }
         temp = temp->next;
@@ -304,9 +266,9 @@ int thread_join(mythread_t *t, void **retval){
     release(&sl);
 
     if(temp){
-        printf("\nstatus : %d\n",temp->fD->status);
         while(temp->fD->status != TERMINATED)
             ;
+        if(retval) *retval = temp->fD->retval;
         return 0;
     }
     else{
@@ -321,24 +283,35 @@ int thread_join(mythread_t *t, void **retval){
 void thread_exit(void *retval){
     
     node *temp = thread_chain.start;
-    int ktid = gettid();
 
     acquire(&sl);
+    int ktid = gettid(); //after acquire, because until then the thread may move to another kernel thread
     while(temp){
-        if(temp->fD->status = RUNNING && temp->th->kid == ktid){
+        if(temp->fD->status == RUNNING && temp->th->kid == ktid){
+            temp->fD->retval = retval;
             temp->fD->status = TERMINATED;
             break;
         }
         temp=temp->next;
     }
     release(&sl);
-    
-    return;
+
+    if(!temp){
+        //main waits for all threads and then ends the program
+        temp = thread_chain.start;
+        while(temp)
+            temp = temp->fD->status == TERMINATED ? temp->next : thread_chain.start;
+        exit(0);
+    }
+    blockSignal();
+    longjmp(find_kthread()->scheduler_context,1); //no scheduler picks this thread again
 }
 
 
 
 int thread_kill(mythread_t *t, int sig){
+    int ret = 0;
+    acquire(&sl); //no thread changes its status or kernel thread meanwhile
     node *temp = thread_chain.start;
 
     while(temp){
@@ -348,34 +321,88 @@ int thread_kill(mythread_t *t, int sig){
         temp=temp->next;
     }
 
-    if(temp){
-
-        if(temp->fD->status == RUNNING){
-            if(sig == SIGKILL || sig == SIGCONT || sig == SIGSTOP || sig == SIGINT){
-                int m = tgkill(temp->th->pid,temp->th->kid,sig);
-                if(m == -1)
-                    printf("Not killed!");
-            }
-            else if(sig == SIGTERM){
-                thread_exit(NULL);
-            }
-        }
-        else if(temp->fD->status != TERMINATED){    
-            if(sig == SIGKILL || sig == SIGCONT || sig == SIGSTOP || sig == SIGINT){
-                int m = tgkill(temp->th->pid,temp->th->kid,sig);
-                if(m == -1)
-                    printf("Not killed!");
-            }
-            else if(sig == SIGTERM){
-                acquire(&sl);
-                temp->fD->status = TERMINATED;
-                release(&sl);
-            }
-            else{
-                temp->th->signalArr[temp->th->sigIndex++] = sig;
-            }
-        }
+    if(!temp || temp->fD->status == TERMINATED) ret = -1;
+    else if(sig == SIGKILL || sig == SIGCONT || sig == SIGSTOP || sig == SIGINT){
+        ret = kill(getpid(),sig); //these are for the whole process
     }
+    else if(temp->fD->status == RUNNING){
+        if(sig != SIGTERM)
+            ret = tgkill(temp->th->pid,temp->th->kid,sig);
+        else if(temp->th->kid == gettid()){
+            release(&sl);
+            thread_exit(NULL);
+        }
+        else temp->th->stop = 1; //its scheduler ends it at the next switch
+    }
+    else if(sig == SIGTERM){
+        temp->fD->status = TERMINATED;
+    }
+    else if(temp->th->sigIndex == 50) ret = -1;
+    else temp->th->signalArr[temp->th->sigIndex++] = sig;
+    release(&sl);
+    return ret;
+}
+
+void thread_lock(struct spinlock *t){
+    acquire(t);
+}
+
+void thread_unlock(struct spinlock *t){
+    release(t);
+}
+
+//The timer signal interrupts the normal sleep functions, so continue until the time is really over.
+static void sleep_for(long sec, long nsec){
+    struct timespec end;
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    end.tv_sec += sec + (end.tv_nsec + nsec) / 1000000000;
+    end.tv_nsec = (end.tv_nsec + nsec) % 1000000000;
+    while(clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &end, NULL) != 0)
+        ;
+}
+
+unsigned int sleep(unsigned int seconds){
+    sleep_for(seconds, 0);
+    return 0;
+}
+
+int usleep(useconds_t usec){
+    sleep_for(usec / 1000000, usec % 1000000 * 1000);
+    return 0;
+}
+
+//The C library's malloc does not know about our threads, so let only one thread in at a time.
+extern void *__libc_malloc(size_t);
+extern void *__libc_calloc(size_t, size_t);
+extern void *__libc_realloc(void *, size_t);
+extern void __libc_free(void *);
+static spinlock malloc_lock = {0, -1};
+
+void *malloc(size_t size){
+    acquire(&malloc_lock);
+    void *p = __libc_malloc(size);
+    release(&malloc_lock);
+    return p;
+}
+
+void *calloc(size_t n, size_t size){
+    acquire(&malloc_lock);
+    void *p = __libc_calloc(n, size);
+    release(&malloc_lock);
+    return p;
+}
+
+void *realloc(void *old, size_t size){
+    acquire(&malloc_lock);
+    void *p = __libc_realloc(old, size);
+    release(&malloc_lock);
+    return p;
+}
+
+void free(void *p){
+    acquire(&malloc_lock);
+    __libc_free(p);
+    release(&malloc_lock);
 }
 
 /*

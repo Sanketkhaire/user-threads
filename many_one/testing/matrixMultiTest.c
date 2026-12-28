@@ -5,7 +5,7 @@
 #include "../mythread.h"
 
 //testing to be done for 30, 50,80,100,1000
-int current_itr=0, ndim;
+int ndim;
 
 int **matrixA, **matrixB;
 int **matrixC;
@@ -55,7 +55,7 @@ void matrix_mul_without_threads(){
 
 
 void *matrix_th(void *args){
-    int i = current_itr++; 
+    int i = (long)args; 
     for (int j = 0; j < ndim; j++)
       for (int k = 0; k < ndim; k++)
         matrixC[i][j] += matrixA[i][k] * matrixB[k][j];
@@ -65,7 +65,7 @@ void matrix_mul_with_threads(){
     mythread_t threads[ndim];
     int *retval = (int *)malloc(sizeof(int));
     for(int i=0;i<ndim;i++){
-        thread_create(&threads[i],NULL,matrix_th,NULL);
+        thread_create(&threads[i],NULL,matrix_th,(void *)(long)i);
     }
     for(int i=0;i<ndim;i++){
         thread_join(&threads[i],(void *)&retval);

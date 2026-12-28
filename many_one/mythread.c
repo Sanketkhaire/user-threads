@@ -10,6 +10,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <limits.h>
+#include <time.h>
 #include <setjmp.h>
 #include "mythread.h"
 #include "lock.h"
@@ -19,24 +20,19 @@ th_linked_list thread_chain;
 
 node* running_thread;
 
-spinlock lock;
+static spinlock lock;
 
 enum threadState{RUNNABLE,TERMINATED,RUNNING,EMBRYO,WAITING};
 
 
 static int wrapper(){
-    int *s = (int*)malloc(sizeof(int));
     //printf("In Wrapper!");
     node *curr = running_thread;
+    unblockSignal(); //a new thread starts with SIGALRM blocked
     
     funcDesc *f =(funcDesc *)curr->fD;
     f->fPtr(f->args);
-    acquire(&lock);
     thread_exit(NULL);
-    release(&lock);
-    //printf("tidd : %d\n",running_thread->fD->status);
-    //printf("hellor\n");
-    longjmp(thread_chain.start->th->myContext,1);
 	return 0;
 }
 
@@ -58,8 +54,8 @@ void add_thread_to_ll(thDesc *t, funcDesc *f){
     newNode->th = t;
     newNode->fD = f;
     newNode->next = NULL;
-    newNode->th->tid = thread_chain.count;
     acquire(&lock);
+    newNode->th->tid = thread_chain.count;
     (thread_chain.count)++;
     //printf("numberr : %d\n",thread_chain.count);
     if(thread_chain.start && thread_chain.start == thread_chain.end){
@@ -116,39 +112,42 @@ void my_signal_handler(node *curr){
     return;
 }
 
+//SIGALRM is always blocked in here. Otherwise it could save the scheduler as if it were the thread.
+//A thread that goes on gets it unblocked in wrapper, in init, or when it returns from sig_handler.
 void scheduler(){
     //setSignals();
-    acquire(&lock);
     node *current = thread_chain.start->next->next, *temp = NULL;
-    release(&lock);
+    int alive = 0;
     if((setjmp(thread_chain.start->th->myContext)) == 0){
         thread_chain.start->next->fD->status = RUNNING;
         running_thread = thread_chain.start->next;
-        unblockSignal();
         ualarm(200,0);
         longjmp(thread_chain.start->next->th->myContext,3);
     }
 
-    running_thread->fD->status = RUNNABLE;
+    if(running_thread->fD->status != TERMINATED)
+        running_thread->fD->status = RUNNABLE;
     running_thread = thread_chain.start;
     running_thread->fD->status = RUNNING;
 
-    acquire(&lock);
     while(current){
         temp = current;
         current = current->next;
         //printf("thread no issssss:%ld\n",temp->th->tid);
-        if(!current) current = thread_chain.start->next;
+        if(temp->fD->status != TERMINATED) alive = 1;
+        if(!current){
+            if(!alive) exit(0); //main has called thread_exit and all threads have ended
+            alive = 0;
+            current = thread_chain.start->next;
+        }
         // traverse();
         
         if(temp->fD->status == RUNNABLE){
             my_signal_handler(temp);
             //printf("thread no :%ld\n",temp->th->tid);
-            release(&lock);
             thread_chain.start->fD->status = RUNNABLE;
             temp->fD->status = RUNNING;
             running_thread = temp;
-            unblockSignal();
             ualarm(200,0);
             if(setjmp(thread_chain.start->th->myContext) == 0){
                 //printf("hellll\n");
@@ -158,12 +157,10 @@ void scheduler(){
                 temp->fD->status = RUNNABLE;
             running_thread = thread_chain.start;
             running_thread->fD->status = RUNNING;
-            acquire(&lock);
             
         }
 
     }
-    release(&lock);
 }
 
 /*Ref:https://stackoverflow.com/questions/69148708/alternative-to-mangling-jmp-buf-in-c-for-a-context-switch*/
@@ -191,10 +188,12 @@ void init(){
         signal(SIGALRM,sig_handler);
         thread_create(&t2,NULL,NULL,NULL);
         running_thread = thread_chain.start;
+        blockSignal();
         if((setjmp(thread_chain.start->next->th->myContext)) == 0){
             longjmp(thread_chain.start->th->myContext,3);
             //scheduler();
         }
+        unblockSignal();
     }
 }
 
@@ -207,10 +206,13 @@ int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
     void *new_stack = mmap(NULL,GUARDPSIZE + DEFAULT_STACKSIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK,-1,0);
     if(new_stack == MAP_FAILED){
         perror("okkk\n");
+        return -1;
     }
+    mprotect(new_stack,GUARDPSIZE,PROT_NONE);
 
     //printf("building thread\n");
-    thDesc *t = (thDesc *)malloc(sizeof(thDesc));
+    //calloc, because longjmp also reads the part of myContext that is not filled in below
+    thDesc *t = (thDesc *)calloc(1,sizeof(thDesc));
     funcDesc *f = (funcDesc *)malloc(sizeof(funcDesc));
     f->fPtr = func_ptr;
     f->args = arg;
@@ -218,7 +220,7 @@ int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
     f->status = RUNNABLE;
     // printf("hey\n");
     //Ref: Coroutines.pdf already pushed.
-    t->myContext->__jmpbuf[6] = mangle((long int)(new_stack+GUARDPSIZE+DEFAULT_STACKSIZE));
+    t->myContext->__jmpbuf[6] = mangle((long int)(new_stack+GUARDPSIZE+DEFAULT_STACKSIZE-8)); //-8: alignment that x86-64 expects at the start of a function
     t->myContext->__jmpbuf[7] = mangle((long int)wrapper);
     t->sigIndex = 0;
     for(int j = 0; j < 50; j++){
@@ -235,6 +237,7 @@ int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
 }
 
 int thread_join(mythread_t *t, void **retval){  
+    if(!thread_chain.start) return -1;
     node *temp = thread_chain.start->next;
     acquire(&lock);
     while(temp){
@@ -249,6 +252,7 @@ int thread_join(mythread_t *t, void **retval){
         // printf("\nstatus : %d\n",temp->fD->status);
         while(temp->fD->status != TERMINATED)
             ;
+        if(retval) *retval = temp->fD->retval;
         return 0;
     }
     else{
@@ -259,13 +263,17 @@ int thread_join(mythread_t *t, void **retval){
 }
 
 void thread_exit(void *retval){
+    if(!thread_chain.start) exit(0);
+    blockSignal();
     node *temp = running_thread;
+    temp->fD->retval = retval;
     temp->fD->status = TERMINATED;
-    return;
+    longjmp(thread_chain.start->th->myContext,1); //the scheduler never picks this thread again
 }
 
 
 int thread_kill(mythread_t *t, int sig){
+    if(!thread_chain.start) return -1;
     node *temp = thread_chain.start->next;
     // printf("\nin loopsss\n");
 
@@ -291,6 +299,8 @@ int thread_kill(mythread_t *t, int sig){
             else if(sig == SIGTERM){
                 thread_exit(NULL);
             }
+            else return tgkill(temp->th->pid,temp->th->kid,sig);
+            return 0;
         }
         else if(temp->fD->status != TERMINATED){    
             if(sig == SIGKILL || sig == SIGCONT || sig == SIGSTOP || sig == SIGINT){
@@ -302,10 +312,16 @@ int thread_kill(mythread_t *t, int sig){
                 temp->fD->status = TERMINATED;
             }
             else{
-                temp->th->signalArr[temp->th->sigIndex++] = sig;
+                acquire(&lock);
+                int full = temp->th->sigIndex == 50;
+                if(!full) temp->th->signalArr[temp->th->sigIndex++] = sig;
+                release(&lock);
+                if(full) return -1;
             }
+            return 0;
         }
     }
+    return -1;
 }
 
 void thread_lock(struct spinlock *t){
@@ -316,12 +332,66 @@ void thread_unlock(struct spinlock *t){
     release(t);
 }
 
+//The timer signal interrupts the normal sleep functions, so continue until the time is really over.
+static void sleep_for(long sec, long nsec){
+    struct timespec end;
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    end.tv_sec += sec + (end.tv_nsec + nsec) / 1000000000;
+    end.tv_nsec = (end.tv_nsec + nsec) % 1000000000;
+    while(clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &end, NULL) != 0)
+        ;
+}
+
+unsigned int sleep(unsigned int seconds){
+    sleep_for(seconds, 0);
+    return 0;
+}
+
+int usleep(useconds_t usec){
+    sleep_for(usec / 1000000, usec % 1000000 * 1000);
+    return 0;
+}
+
+//The C library's malloc does not know about our threads, so let only one thread in at a time.
+extern void *__libc_malloc(size_t);
+extern void *__libc_calloc(size_t, size_t);
+extern void *__libc_realloc(void *, size_t);
+extern void __libc_free(void *);
+static spinlock malloc_lock = {0, -1};
+
+void *malloc(size_t size){
+    acquire(&malloc_lock);
+    void *p = __libc_malloc(size);
+    release(&malloc_lock);
+    return p;
+}
+
+void *calloc(size_t n, size_t size){
+    acquire(&malloc_lock);
+    void *p = __libc_calloc(n, size);
+    release(&malloc_lock);
+    return p;
+}
+
+void *realloc(void *old, size_t size){
+    acquire(&malloc_lock);
+    void *p = __libc_realloc(old, size);
+    release(&malloc_lock);
+    return p;
+}
+
+void free(void *p){
+    acquire(&malloc_lock);
+    __libc_free(p);
+    release(&malloc_lock);
+}
+
 
 struct c{
     int a,b,result;
 };
 
-void f(){
+static void f(){
     int i = 10;
     while(i--){
         printf("Hello in f: %d\n",i);
@@ -332,7 +402,7 @@ void f(){
     return;
 }
 
-void g(){
+static void g(){
     printf("5 secs completed!\n");
     //sleep(2);
     printf("h-----\n");

@@ -15,7 +15,7 @@
 
 th_linked_list thread_chain;
 
-struct spinlock test;
+static struct spinlock test;
 
 enum threadState{RUNNABLE,TERMINATED,RUNNING,EMBRYO,WAITING};
 
@@ -45,9 +45,9 @@ void add_thread_to_ll(node* newNode,thDesc *t, funcDesc *f){
     newNode->th = t;
     newNode->fD = f;
     newNode->next = NULL;
+    acquire(&test);
     newNode->th->tid = thread_chain.count;
     (thread_chain.count)++;
-    acquire(&test);
     
     newNode->next = thread_chain.start;
     thread_chain.start = newNode;
@@ -65,8 +65,10 @@ int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
     
     if(new_stack == MAP_FAILED){
 	    printf("|mmap failed!|\n");
+        return -1;
     }
-    thDesc *t = (thDesc *)malloc(sizeof(thDesc));
+    mprotect(new_stack,GUARDPSIZE,PROT_NONE);
+    thDesc *t = (thDesc *)calloc(1,sizeof(thDesc));
     funcDesc *f = (funcDesc *)malloc(sizeof(funcDesc));
     node *newNode = (node *)malloc(sizeof(node));
     if(!t || !f || !newNode) exit(1);
@@ -77,18 +79,17 @@ int thread_create(mythread_t *tt,void *attr, void *func_ptr, void *arg){
 
     t->pid = getpid();
     t->ppid = getppid();
-    t->tid = thread_chain.count;
     
-    t->kid = clone(wrapper, new_stack+GUARDPSIZE+DEFAULT_STACKSIZE,CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD |CLONE_SYSVSEM|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, (void*)newNode);
-    
+    //The new thread uses its node at once, so add it first. The kernel writes kid before the thread starts.
     add_thread_to_ll(newNode,t, f);
-    if(t->kid == -1){
+    int id = clone(wrapper, new_stack+GUARDPSIZE+DEFAULT_STACKSIZE,CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD |CLONE_SYSVSEM|CLONE_PARENT_SETTID, (void*)newNode, &t->kid);
+    if(id == -1){
         printf("|Clone Failed!|\n");
         //adding error flag here 
         exit(1);
     }
     
-    *tt = t->kid;
+    *tt = id;
      
     
     return 0;
@@ -105,8 +106,9 @@ int thread_join(mythread_t *t, void **retval){
     }
     release(&test);
     if(temp){
-        while(temp->fD->status == 0)
+        while(temp->fD->status != TERMINATED)
             ;
+        if(retval) *retval = temp->fD->retval;
         return 0;
     }
     else{
@@ -124,6 +126,14 @@ void thread_exit(void *retval){
         temp = temp->next;
     }
     release(&test);
+    if(!temp){
+        //main has no node. It waits for all threads and then ends the program.
+        temp = thread_chain.start;
+        while(temp)
+            temp = temp->fD->status == TERMINATED ? temp->next : thread_chain.start;
+        exit(0);
+    }
+    temp->fD->retval = retval;
     temp->fD->status = TERMINATED;
     syscall(SYS_exit,EXIT_SUCCESS);
     return;
@@ -142,6 +152,7 @@ int thread_kill(mythread_t *t, int sig){
         n=n->next;
     }
     release(&test);
+    if(!n || n->fD->status == TERMINATED) return -1;
     if(sig == SIGKILL || sig == SIGTERM){
         int m= tgkill(pid,*t,sig);
         if(m==-1)
@@ -159,7 +170,8 @@ int thread_kill(mythread_t *t, int sig){
             printf("Not Continued!");
 
     }
-
+    else return tgkill(pid,*t,sig);
+    return 0;
 }
 
 
@@ -171,4 +183,38 @@ void thread_lock(struct spinlock* sl){
 void thread_unlock(struct spinlock* sl){
     release(sl);
     return;
+}
+
+//The C library's malloc does not know about our threads, so let only one thread in at a time.
+extern void *__libc_malloc(size_t);
+extern void *__libc_calloc(size_t, size_t);
+extern void *__libc_realloc(void *, size_t);
+extern void __libc_free(void *);
+static spinlock malloc_lock = {0, -1};
+
+void *malloc(size_t size){
+    acquire(&malloc_lock);
+    void *p = __libc_malloc(size);
+    release(&malloc_lock);
+    return p;
+}
+
+void *calloc(size_t n, size_t size){
+    acquire(&malloc_lock);
+    void *p = __libc_calloc(n, size);
+    release(&malloc_lock);
+    return p;
+}
+
+void *realloc(void *old, size_t size){
+    acquire(&malloc_lock);
+    void *p = __libc_realloc(old, size);
+    release(&malloc_lock);
+    return p;
+}
+
+void free(void *p){
+    acquire(&malloc_lock);
+    __libc_free(p);
+    release(&malloc_lock);
 }

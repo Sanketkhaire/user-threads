@@ -1,5 +1,6 @@
 #define GUARDPSIZE (getpagesize())
 #define DEFAULT_STACKSIZE (4*getpagesize())
+#include <sys/types.h>
 #include <setjmp.h>
 
 typedef unsigned long mythread_t;
@@ -10,7 +11,8 @@ typedef struct funcDesc{
     void (*fPtr)(void *);
     void *args;
     void *stack;  
-    int status; 
+    volatile int status; 
+    void *retval;
 }funcDesc;
 
 typedef struct thDesc{

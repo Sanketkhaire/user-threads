@@ -25,6 +25,18 @@ do
 done
 ./sync1
 
+cc many_many/testing/libraryFunctionsTest.c many_many/mythread.c many_many/lock.c -o try1
+cc many_many/testing/matrixMultiTest.c many_many/mythread.c many_many/lock.c -o answer1
+cc many_many/testing/sync_test.c many_many/mythread.c many_many/lock.c -o sync1
+
+./try1
+array1=(5 10 30 50 100)
+for n in ${array1[@]};
+do
+    ./answer1 $n
+done
+./sync1
+
 
 
 

@@ -114,7 +114,8 @@ void thread_lock_test(){
     initlock(&sl);
     thread_create(&t1,NULL, f1,NULL);
     thread_create(&t2,NULL, f2,NULL);
-    sleep(4);
+    thread_join(&t1,NULL);
+    thread_join(&t2,NULL);
     printf(WHITE"\tvalue of c1 = %ld, c2 = %ld\n"NONE,c1,c2);
     printf(WHITE"\tvalue of c = %ld\n"NONE,c);
     if(c==c1+c2)
@@ -177,10 +178,10 @@ void stop_testing(){
 int main(){
     start_testing();
     thread_create_test();
-    //thread_join_test();
-    //thread_exit_test();
-    //thread_lock_test();
-    //thread_kill_test();
+    thread_join_test();
+    thread_exit_test();
+    thread_lock_test();
+    thread_kill_test();
     stop_testing();
     return 0;
 }

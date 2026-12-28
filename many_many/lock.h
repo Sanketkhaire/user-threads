@@ -2,7 +2,7 @@
 #ifndef LOCK_H
 #define LOCK_H
 
-
+#include "mythread.h"
 
 typedef struct spinlock{
     uint locked;
