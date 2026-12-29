@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 236" width="1000" height="236" role="img" aria-label="threadHive: threads for Linux, built from scratch in C">
+<style>.p{animation:turn 6s linear infinite}@keyframes turn{0%,14%{fill-opacity:1}20%,94%{fill-opacity:0}100%{fill-opacity:1}}@media (prefers-reduced-motion:reduce){.p{animation:none;fill-opacity:0}.p.s{fill-opacity:1}}</style>
+<text x="20" y="122" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="76" font-weight="800" fill="#f0f6fc" text-anchor="start" letter-spacing="-2">thread<tspan fill="#ff935c">Hive</tspan></text>
+<text x="24" y="164" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="23" font-weight="500" fill="#f0f6fc" text-anchor="start" >Threads for Linux, built from scratch in C.</text>
+<text x="24" y="196" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9198a1" text-anchor="start" >Three threading models behind one small API.</text>
+<polygon points="694.4,34.0 722.1,50.0 722.1,82.0 694.4,98.0 666.6,82.0 666.6,50.0" fill="#10292b" stroke="#3fc1b8" stroke-width="2" stroke-linejoin="round" />
+<polygon points="694.4,34.0 722.1,50.0 722.1,82.0 694.4,98.0 666.6,82.0 666.6,50.0" fill="#3fc1b8" stroke="#3fc1b8" stroke-width="2" stroke-linejoin="round" class="p" style="animation-delay:-6.00s" fill-opacity="0"/>
+<polygon points="756.7,34.0 784.4,50.0 784.4,82.0 756.7,98.0 729.0,82.0 729.0,50.0" fill="#10292b" stroke="#3fc1b8" stroke-width="2" stroke-linejoin="round" />
+<polygon points="756.7,34.0 784.4,50.0 784.4,82.0 756.7,98.0 729.0,82.0 729.0,50.0" fill="#3fc1b8" stroke="#3fc1b8" stroke-width="2" stroke-linejoin="round" class="p s" style="animation-delay:-3.69s" fill-opacity="1"/>
+<polygon points="819.1,34.0 846.8,50.0 846.8,82.0 819.1,98.0 791.3,82.0 791.3,50.0" fill="#231c38" stroke="#b48cf2" stroke-width="2" stroke-linejoin="round" />
+<polygon points="819.1,34.0 846.8,50.0 846.8,82.0 819.1,98.0 791.3,82.0 791.3,50.0" fill="#b48cf2" stroke="#b48cf2" stroke-width="2" stroke-linejoin="round" class="p" style="animation-delay:-1.38s" fill-opacity="0"/>
+<polygon points="881.4,34.0 909.1,50.0 909.1,82.0 881.4,98.0 853.7,82.0 853.7,50.0" fill="#231c38" stroke="#b48cf2" stroke-width="2" stroke-linejoin="round" />
+<polygon points="881.4,34.0 909.1,50.0 909.1,82.0 881.4,98.0 853.7,82.0 853.7,50.0" fill="#b48cf2" stroke="#b48cf2" stroke-width="2" stroke-linejoin="round" class="p" style="animation-delay:-5.08s" fill-opacity="0"/>
+<polygon points="663.2,88.0 690.9,104.0 690.9,136.0 663.2,152.0 635.5,136.0 635.5,104.0" fill="#10292b" stroke="#3fc1b8" stroke-width="2" stroke-linejoin="round" />
+<polygon points="663.2,88.0 690.9,104.0 690.9,136.0 663.2,152.0 635.5,136.0 635.5,104.0" fill="#3fc1b8" stroke="#3fc1b8" stroke-width="2" stroke-linejoin="round" class="p" style="animation-delay:-2.77s" fill-opacity="0"/>
+<polygon points="725.5,88.0 753.2,104.0 753.2,136.0 725.5,152.0 697.8,136.0 697.8,104.0" fill="#10292b" stroke="#3fc1b8" stroke-width="2" stroke-linejoin="round" />
+<polygon points="725.5,88.0 753.2,104.0 753.2,136.0 725.5,152.0 697.8,136.0 697.8,104.0" fill="#3fc1b8" stroke="#3fc1b8" stroke-width="2" stroke-linejoin="round" class="p" style="animation-delay:-0.46s" fill-opacity="0"/>
+<polygon points="787.9,88.0 815.6,104.0 815.6,136.0 787.9,152.0 760.2,136.0 760.2,104.0" fill="#231c38" stroke="#b48cf2" stroke-width="2" stroke-linejoin="round" />
+<polygon points="787.9,88.0 815.6,104.0 815.6,136.0 787.9,152.0 760.2,136.0 760.2,104.0" fill="#b48cf2" stroke="#b48cf2" stroke-width="2" stroke-linejoin="round" class="p s" style="animation-delay:-4.15s" fill-opacity="1"/>
+<polygon points="850.2,88.0 878.0,104.0 878.0,136.0 850.2,152.0 822.5,136.0 822.5,104.0" fill="#231c38" stroke="#b48cf2" stroke-width="2" stroke-linejoin="round" />
+<polygon points="850.2,88.0 878.0,104.0 878.0,136.0 850.2,152.0 822.5,136.0 822.5,104.0" fill="#b48cf2" stroke="#b48cf2" stroke-width="2" stroke-linejoin="round" class="p" style="animation-delay:-1.85s" fill-opacity="0"/>
+<polygon points="912.6,88.0 940.3,104.0 940.3,136.0 912.6,152.0 884.9,136.0 884.9,104.0" fill="#33201a" stroke="#ff935c" stroke-width="2" stroke-linejoin="round" />
+<polygon points="912.6,88.0 940.3,104.0 940.3,136.0 912.6,152.0 884.9,136.0 884.9,104.0" fill="#ff935c" stroke="#ff935c" stroke-width="2" stroke-linejoin="round" class="p" style="animation-delay:-5.54s" fill-opacity="0"/>
+<polygon points="694.4,142.0 722.1,158.0 722.1,190.0 694.4,206.0 666.6,190.0 666.6,158.0" fill="#10292b" stroke="#3fc1b8" stroke-width="2" stroke-linejoin="round" />
+<polygon points="694.4,142.0 722.1,158.0 722.1,190.0 694.4,206.0 666.6,190.0 666.6,158.0" fill="#3fc1b8" stroke="#3fc1b8" stroke-width="2" stroke-linejoin="round" class="p" style="animation-delay:-3.23s" fill-opacity="0"/>
+<polygon points="756.7,142.0 784.4,158.0 784.4,190.0 756.7,206.0 729.0,190.0 729.0,158.0" fill="#231c38" stroke="#b48cf2" stroke-width="2" stroke-linejoin="round" />
+<polygon points="756.7,142.0 784.4,158.0 784.4,190.0 756.7,206.0 729.0,190.0 729.0,158.0" fill="#b48cf2" stroke="#b48cf2" stroke-width="2" stroke-linejoin="round" class="p" style="animation-delay:-0.92s" fill-opacity="0"/>
+<polygon points="819.1,142.0 846.8,158.0 846.8,190.0 819.1,206.0 791.3,190.0 791.3,158.0" fill="#33201a" stroke="#ff935c" stroke-width="2" stroke-linejoin="round" />
+<polygon points="819.1,142.0 846.8,158.0 846.8,190.0 819.1,206.0 791.3,190.0 791.3,158.0" fill="#ff935c" stroke="#ff935c" stroke-width="2" stroke-linejoin="round" class="p s" style="animation-delay:-4.62s" fill-opacity="1"/>
+<polygon points="881.4,142.0 909.1,158.0 909.1,190.0 881.4,206.0 853.7,190.0 853.7,158.0" fill="#33201a" stroke="#ff935c" stroke-width="2" stroke-linejoin="round" />
+<polygon points="881.4,142.0 909.1,158.0 909.1,190.0 881.4,206.0 853.7,190.0 853.7,158.0" fill="#ff935c" stroke="#ff935c" stroke-width="2" stroke-linejoin="round" class="p" style="animation-delay:-2.31s" fill-opacity="0"/>
+</svg>

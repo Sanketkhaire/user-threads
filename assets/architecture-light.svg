@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 714" width="1000" height="714" role="img" aria-label="Architecture: your program calls one API. one_one gives each user thread its own kernel thread. many_one runs all user threads on one kernel thread with its own scheduler. many_many shares user threads between several kernel threads, each with a scheduler.">
+<rect x="128" y="8" width="864" height="50" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5" />
+<text x="560.0" y="39" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="19" font-weight="600" fill="#1f2328" text-anchor="middle" >Your program</text>
+<path d="M560.0 58 L560.0 80" stroke="#59636e" stroke-width="2" fill="none" stroke-linecap="round" />
+<rect x="128" y="80" width="864" height="76" rx="10" fill="#e8eefc" stroke="#2457d6" stroke-width="2" />
+<text x="560.0" y="109" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#2457d6" text-anchor="middle" >One API for all three</text>
+<text x="560.0" y="138" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#1f2328" text-anchor="middle" xml:space="preserve">thread_create  thread_join  thread_exit  thread_kill  thread_lock  thread_unlock</text>
+<text x="104" y="302" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#59636e" text-anchor="end" >User</text>
+<text x="104" y="322" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#59636e" text-anchor="end" >threads</text>
+<text x="104" y="424" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#59636e" text-anchor="end" >Library</text>
+<text x="104" y="444" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#59636e" text-anchor="end" >scheduler</text>
+<text x="104" y="532" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#59636e" text-anchor="end" >Kernel</text>
+<text x="104" y="552" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#59636e" text-anchor="end" >threads</text>
+<text x="104" y="122" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#59636e" text-anchor="end" >Library</text>
+<text x="104" y="642" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#59636e" text-anchor="end" >System</text>
+<path d="M264.0 156 L264.0 184" stroke="#0b7a75" stroke-width="2" fill="none" stroke-linecap="round" />
+<rect x="128" y="184" width="272" height="404" rx="14" fill="#ffffff" stroke="#0b7a75" stroke-width="2" />
+<path d="M128 232 V198 a14 14 0 0 1 14 -14 H386 a14 14 0 0 1 14 14 V232 Z" fill="#0b7a75"/>
+<text x="146" y="215" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="19" font-weight="700" fill="#ffffff" text-anchor="start" >one_one</text>
+<text x="382" y="215" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="17" font-weight="600" fill="#ffffff" text-anchor="end" >1 : 1</text>
+<path d="M184.0 330 L184.0 512" stroke="#0b7a75" stroke-width="2" fill="none" stroke-linecap="round" />
+<polygon points="184.0,278.0 206.5,291.0 206.5,317.0 184.0,330.0 161.5,317.0 161.5,291.0" fill="#0b7a75" stroke="#0b7a75" stroke-width="2" stroke-linejoin="round" />
+<rect x="154.0" y="512" width="60" height="42" rx="8" fill="#0b7a75" stroke="#0b7a75" stroke-width="1.5" />
+<text x="184.0" y="539" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="18" font-weight="700" fill="#ffffff" text-anchor="middle" >K</text>
+<path d="M184.0 554 L184.0 612" stroke="#0b7a75" stroke-width="2" fill="none" stroke-linecap="round" />
+<path d="M264.0 330 L264.0 512" stroke="#0b7a75" stroke-width="2" fill="none" stroke-linecap="round" />
+<polygon points="264.0,278.0 286.5,291.0 286.5,317.0 264.0,330.0 241.5,317.0 241.5,291.0" fill="#0b7a75" stroke="#0b7a75" stroke-width="2" stroke-linejoin="round" />
+<rect x="234.0" y="512" width="60" height="42" rx="8" fill="#0b7a75" stroke="#0b7a75" stroke-width="1.5" />
+<text x="264.0" y="539" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="18" font-weight="700" fill="#ffffff" text-anchor="middle" >K</text>
+<path d="M264.0 554 L264.0 612" stroke="#0b7a75" stroke-width="2" fill="none" stroke-linecap="round" />
+<path d="M344.0 330 L344.0 512" stroke="#0b7a75" stroke-width="2" fill="none" stroke-linecap="round" />
+<polygon points="344.0,278.0 366.5,291.0 366.5,317.0 344.0,330.0 321.5,317.0 321.5,291.0" fill="#0b7a75" stroke="#0b7a75" stroke-width="2" stroke-linejoin="round" />
+<rect x="314.0" y="512" width="60" height="42" rx="8" fill="#0b7a75" stroke="#0b7a75" stroke-width="1.5" />
+<text x="344.0" y="539" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="18" font-weight="700" fill="#ffffff" text-anchor="middle" >K</text>
+<path d="M344.0 554 L344.0 612" stroke="#0b7a75" stroke-width="2" fill="none" stroke-linecap="round" />
+<rect x="160.0" y="409" width="208" height="34" rx="17" fill="#ffffff" stroke="#0b7a75" stroke-width="1.5" stroke-dasharray="5 5"/>
+<text x="264.0" y="431" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="500" fill="#59636e" text-anchor="middle" >none: Linux schedules</text>
+<path d="M560.0 156 L560.0 184" stroke="#7a3fc4" stroke-width="2" fill="none" stroke-linecap="round" />
+<rect x="424" y="184" width="272" height="404" rx="14" fill="#ffffff" stroke="#7a3fc4" stroke-width="2" />
+<path d="M424 232 V198 a14 14 0 0 1 14 -14 H682 a14 14 0 0 1 14 14 V232 Z" fill="#7a3fc4"/>
+<text x="442" y="215" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="19" font-weight="700" fill="#ffffff" text-anchor="start" >many_one</text>
+<text x="678" y="215" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="17" font-weight="600" fill="#ffffff" text-anchor="end" >many : 1</text>
+<rect x="438" y="264" width="244" height="80" rx="12" fill="#f1e9fb" stroke="none" stroke-width="1.5" />
+<path d="M470.0 330 C470.0 368.0 560.0 368.0 560.0 406" stroke="#7a3fc4" stroke-width="1.5" fill="none" stroke-linecap="round" opacity=".55"/>
+<polygon points="470.0,280.0 490.8,292.0 490.8,316.0 470.0,328.0 449.2,316.0 449.2,292.0" fill="#ffffff" stroke="#7a3fc4" stroke-width="2" stroke-linejoin="round" />
+<path d="M530.0 330 C530.0 368.0 560.0 368.0 560.0 406" stroke="#7a3fc4" stroke-width="2" fill="none" stroke-linecap="round" />
+<polygon points="530.0,280.0 550.8,292.0 550.8,316.0 530.0,328.0 509.2,316.0 509.2,292.0" fill="#7a3fc4" stroke="#7a3fc4" stroke-width="2" stroke-linejoin="round" />
+<path d="M590.0 330 C590.0 368.0 560.0 368.0 560.0 406" stroke="#7a3fc4" stroke-width="1.5" fill="none" stroke-linecap="round" opacity=".55"/>
+<polygon points="590.0,280.0 610.8,292.0 610.8,316.0 590.0,328.0 569.2,316.0 569.2,292.0" fill="#ffffff" stroke="#7a3fc4" stroke-width="2" stroke-linejoin="round" />
+<path d="M650.0 330 C650.0 368.0 560.0 368.0 560.0 406" stroke="#7a3fc4" stroke-width="1.5" fill="none" stroke-linecap="round" opacity=".55"/>
+<polygon points="650.0,280.0 670.8,292.0 670.8,316.0 650.0,328.0 629.2,316.0 629.2,292.0" fill="#ffffff" stroke="#7a3fc4" stroke-width="2" stroke-linejoin="round" />
+<path d="M560.0 446 L560.0 512" stroke="#7a3fc4" stroke-width="2" fill="none" stroke-linecap="round" />
+<rect x="456.0" y="406" width="208" height="40" rx="10" fill="#ffffff" stroke="#7a3fc4" stroke-width="2" />
+<text x="560.0" y="432" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="middle" >switch every 200 µs</text>
+<rect x="530.0" y="512" width="60" height="42" rx="8" fill="#7a3fc4" stroke="#7a3fc4" stroke-width="1.5" />
+<text x="560.0" y="539" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="18" font-weight="700" fill="#ffffff" text-anchor="middle" >K</text>
+<path d="M560.0 554 L560.0 612" stroke="#7a3fc4" stroke-width="2" fill="none" stroke-linecap="round" />
+<path d="M856.0 156 L856.0 184" stroke="#c2410c" stroke-width="2" fill="none" stroke-linecap="round" />
+<rect x="720" y="184" width="272" height="404" rx="14" fill="#ffffff" stroke="#c2410c" stroke-width="2" />
+<path d="M720 232 V198 a14 14 0 0 1 14 -14 H978 a14 14 0 0 1 14 14 V232 Z" fill="#c2410c"/>
+<text x="738" y="215" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="19" font-weight="700" fill="#ffffff" text-anchor="start" >many_many</text>
+<text x="974" y="215" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="17" font-weight="600" fill="#ffffff" text-anchor="end" >many : many</text>
+<rect x="734" y="264" width="244" height="80" rx="12" fill="#fdece3" stroke="none" stroke-width="1.5" />
+<path d="M760.0 328 C760.0 367.0 772.0 367.0 772.0 406" stroke="#c2410c" stroke-width="2" fill="none" stroke-linecap="round" />
+<path d="M856.0 328 C856.0 367.0 856.0 367.0 856.0 406" stroke="#c2410c" stroke-width="2" fill="none" stroke-linecap="round" />
+<path d="M904.0 328 C904.0 367.0 940.0 367.0 940.0 406" stroke="#c2410c" stroke-width="2" fill="none" stroke-linecap="round" />
+<polygon points="760.0,283.0 778.2,293.5 778.2,314.5 760.0,325.0 741.8,314.5 741.8,293.5" fill="#c2410c" stroke="#c2410c" stroke-width="2" stroke-linejoin="round" />
+<polygon points="808.0,283.0 826.2,293.5 826.2,314.5 808.0,325.0 789.8,314.5 789.8,293.5" fill="#ffffff" stroke="#c2410c" stroke-width="2" stroke-linejoin="round" />
+<polygon points="856.0,283.0 874.2,293.5 874.2,314.5 856.0,325.0 837.8,314.5 837.8,293.5" fill="#c2410c" stroke="#c2410c" stroke-width="2" stroke-linejoin="round" />
+<polygon points="904.0,283.0 922.2,293.5 922.2,314.5 904.0,325.0 885.8,314.5 885.8,293.5" fill="#c2410c" stroke="#c2410c" stroke-width="2" stroke-linejoin="round" />
+<polygon points="952.0,283.0 970.2,293.5 970.2,314.5 952.0,325.0 933.8,314.5 933.8,293.5" fill="#ffffff" stroke="#c2410c" stroke-width="2" stroke-linejoin="round" />
+<path d="M772.0 446 L772.0 512" stroke="#c2410c" stroke-width="2" fill="none" stroke-linecap="round" />
+<rect x="734.0" y="406" width="76" height="40" rx="10" fill="#ffffff" stroke="#c2410c" stroke-width="2" />
+<text x="772.0" y="432" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="middle" >switch</text>
+<rect x="742.0" y="512" width="60" height="42" rx="8" fill="#c2410c" stroke="#c2410c" stroke-width="1.5" />
+<text x="772.0" y="539" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="18" font-weight="700" fill="#ffffff" text-anchor="middle" >K</text>
+<path d="M772.0 554 L772.0 612" stroke="#c2410c" stroke-width="2" fill="none" stroke-linecap="round" />
+<path d="M856.0 446 L856.0 512" stroke="#c2410c" stroke-width="2" fill="none" stroke-linecap="round" />
+<rect x="818.0" y="406" width="76" height="40" rx="10" fill="#ffffff" stroke="#c2410c" stroke-width="2" />
+<text x="856.0" y="432" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="middle" >switch</text>
+<rect x="826.0" y="512" width="60" height="42" rx="8" fill="#c2410c" stroke="#c2410c" stroke-width="1.5" />
+<text x="856.0" y="539" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="18" font-weight="700" fill="#ffffff" text-anchor="middle" >K</text>
+<path d="M856.0 554 L856.0 612" stroke="#c2410c" stroke-width="2" fill="none" stroke-linecap="round" />
+<path d="M940.0 446 L940.0 512" stroke="#c2410c" stroke-width="2" fill="none" stroke-linecap="round" />
+<rect x="902.0" y="406" width="76" height="40" rx="10" fill="#ffffff" stroke="#c2410c" stroke-width="2" />
+<text x="940.0" y="432" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="middle" >switch</text>
+<rect x="910.0" y="512" width="60" height="42" rx="8" fill="#c2410c" stroke="#c2410c" stroke-width="1.5" />
+<text x="940.0" y="539" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="18" font-weight="700" fill="#ffffff" text-anchor="middle" >K</text>
+<path d="M940.0 554 L940.0 612" stroke="#c2410c" stroke-width="2" fill="none" stroke-linecap="round" />
+<rect x="128" y="612" width="864" height="50" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5" />
+<text x="560.0" y="643" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="18" font-weight="600" fill="#1f2328" text-anchor="middle" >Linux kernel puts kernel threads on the CPU cores</text>
+<polygon points="142.0,683.0 151.5,688.5 151.5,699.5 142.0,705.0 132.5,699.5 132.5,688.5" fill="#59636e" stroke="#59636e" stroke-width="2" stroke-linejoin="round" />
+<text x="162" y="700" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#59636e" text-anchor="start" >running now</text>
+<polygon points="298.0,683.0 307.5,688.5 307.5,699.5 298.0,705.0 288.5,699.5 288.5,688.5" fill="#ffffff" stroke="#59636e" stroke-width="2" stroke-linejoin="round" />
+<text x="318" y="700" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#59636e" text-anchor="start" >waiting for its turn</text>
+<rect x="484" y="683" width="24" height="22" rx="5" fill="#59636e" stroke="#59636e" stroke-width="1.5" />
+<text x="518" y="700" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#59636e" text-anchor="start" >kernel thread</text>
+</svg>

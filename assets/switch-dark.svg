@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 356" width="1000" height="356" role="img" aria-label="A switch in many_one: thread A runs for 200 microseconds, SIGALRM arrives, setjmp saves A, the scheduler picks B and longjmp continues it.">
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#f0f6fc"/></marker></defs>
+<text x="108" y="76" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="17" font-weight="600" fill="#f0f6fc" text-anchor="end" >Thread A</text>
+<path d="M128 70 L984 70" stroke="#3d444d" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-dasharray="2 7"/>
+<text x="108" y="132" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="17" font-weight="600" fill="#f0f6fc" text-anchor="end" >Thread B</text>
+<path d="M128 126 L984 126" stroke="#3d444d" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-dasharray="2 7"/>
+<text x="108" y="188" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="17" font-weight="600" fill="#f0f6fc" text-anchor="end" >Thread C</text>
+<path d="M128 182 L984 182" stroke="#3d444d" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-dasharray="2 7"/>
+<text x="108" y="268" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="17" font-weight="600" fill="#f0f6fc" text-anchor="end" >Scheduler</text>
+<path d="M128 262 L984 262" stroke="#3d444d" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-dasharray="2 7"/>
+<rect x="128" y="51" width="230" height="38" rx="8" fill="#b48cf2" stroke="none" stroke-width="1.5" />
+<text x="243.0" y="76" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#0d1117" text-anchor="middle" >runs for 200 µs</text>
+<rect x="428" y="107" width="230" height="38" rx="8" fill="#b48cf2" stroke="none" stroke-width="1.5" />
+<text x="543.0" y="132" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#0d1117" text-anchor="middle" >runs for 200 µs</text>
+<rect x="728" y="163" width="230" height="38" rx="8" fill="#b48cf2" stroke="none" stroke-width="1.5" />
+<text x="843.0" y="188" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#0d1117" text-anchor="middle" >runs for 200 µs</text>
+<path d="M358 26 V300" stroke="#ff935c" stroke-width="2" stroke-dasharray="5 5"/>
+<text x="358" y="18" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="15" font-weight="700" fill="#ff935c" text-anchor="middle" >SIGALRM</text>
+<rect x="362" y="243" width="66" height="38" rx="8" fill="#231c38" stroke="#b48cf2" stroke-width="2" />
+<text x="395" y="268" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#f0f6fc" text-anchor="middle" >pick</text>
+<path d="M374 92 V239" stroke="#f0f6fc" stroke-width="2" fill="none" marker-end="url(#a)"/>
+<path d="M406 243 V142 H424" stroke="#f0f6fc" stroke-width="2" fill="none" marker-end="url(#a)"/>
+<path d="M658 26 V300" stroke="#ff935c" stroke-width="2" stroke-dasharray="5 5"/>
+<text x="658" y="18" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="15" font-weight="700" fill="#ff935c" text-anchor="middle" >SIGALRM</text>
+<rect x="662" y="243" width="66" height="38" rx="8" fill="#231c38" stroke="#b48cf2" stroke-width="2" />
+<text x="695" y="268" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#f0f6fc" text-anchor="middle" >pick</text>
+<path d="M674 148 V239" stroke="#f0f6fc" stroke-width="2" fill="none" marker-end="url(#a)"/>
+<path d="M706 243 V198 H724" stroke="#f0f6fc" stroke-width="2" fill="none" marker-end="url(#a)"/>
+<text x="350" y="222" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="15" font-weight="500" fill="#f0f6fc" text-anchor="end" >setjmp: save A</text>
+<text x="440" y="222" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="15" font-weight="500" fill="#f0f6fc" text-anchor="start" >longjmp: go to B</text>
+<path d="M128 322 H980" stroke="#9198a1" stroke-width="1.5"/>
+<path d="M974 317 L984 322 L974 327" fill="none" stroke="#9198a1" stroke-width="1.5"/>
+<text x="984" y="346" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="15" font-weight="500" fill="#9198a1" text-anchor="end" >time</text>
+</svg>
